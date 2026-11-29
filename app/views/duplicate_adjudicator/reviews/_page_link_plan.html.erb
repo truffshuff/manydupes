@@ -2,9 +2,9 @@
   <% if @page_link_error %>
     <p class="da-note" role="alert"><%= @page_link_error %></p>
   <% else %>
-    <% total = @page_link_plan.sum { |group| Array(group[:entries]).count { |entry| entry[:plan] } } %>
+    <% eligible_groups = @page_link_plan.count { |group| group[:token] } %>
     <p class="da-note">
-      <%= pluralize(total, "eligible copy", "eligible copies") %> across <%= pluralize(@page_link_plan.size, "group") %>.
+      Checked <%= pluralize(@page_link_plan.size, "group") %>. <%= pluralize(eligible_groups, "group") %> can link copies.
       Keeper rule <strong><%= @page_link_rule %></strong>.
       Originals are retained under <code><%= @restore_root %></code>.
     </p>
@@ -12,9 +12,12 @@
       <%= form_with url: page_link_url("acknowledge"), method: :post, local: true, class: "da-actions",
         data: {page_warning_apply: true} do %>
         <%= hidden_field_tag :plan, @page_warning_token, id: nil %>
-        <% action = @page_warning_count == 1 ? "Acknowledge 1 Manyfold warning" : "Acknowledge all #{@page_warning_count} Manyfold warnings" %>
-        <%= button_tag action, name: "confirm", value: "1", class: "da-button da-primary" %>
-        <span class="da-muted">For <%= pluralize(@page_warning_groups, "group") %> with zero eligible copies.</span>
+        <%= button_tag "Acknowledge groups with no link targets", name: "confirm", value: "1", class: "da-button da-primary" %>
+        <span class="da-muted">
+          In <%= pluralize(@page_acknowledgment_groups, "group") %> with zero eligible copies, acknowledge
+          <%= pluralize(@page_warning_count, "Manyfold warning") %> and
+          <%= pluralize(@page_unwarned_count, "copy", "copies") %> without a warning. Files stay in place.
+        </span>
       <% end %>
     <% end %>
     <%= form_with url: page_link_url("apply"), method: :post, local: true, class: "da-storage-form da-page-link-form",
@@ -45,8 +48,9 @@
             <ul data-page-link-copy-results hidden></ul>
           </details>
         <% end %>
-        <% if total.positive? %>
-          <label><%= check_box_tag :acknowledge, "1", true, id: nil %> Acknowledge applicable Manyfold warnings</label>
+        <% if eligible_groups.positive? %>
+          <p class="da-muted" data-page-link-selected aria-live="polite"></p>
+          <label><%= check_box_tag :acknowledge, "1", true, id: nil %> Acknowledge keepers and linked copies</label>
           <%= button_tag "Link checked copies and keep backups", name: "confirm", value: "1", class: "da-button da-primary" %>
         <% end %>
       </fieldset>

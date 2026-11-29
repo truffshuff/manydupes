@@ -1,5 +1,10 @@
 # ManyDupes release history
 
+## [0.11.2](https://github.com/truffshuff/manydupes/releases/tag/v0.11.2)
+
+- Show how many groups were checked, how many can link, and how many are selected. Link progress uses the selected group count.
+- Acknowledge copies with or without a native Manyfold warning in bulk, including PDFs and images.
+
 ## [0.11.1](https://github.com/truffshuff/manydupes/releases/tag/v0.11.1)
 
 - Show a stacked-copy icon above the ManyDupes label in the Manyfold navigation bar.

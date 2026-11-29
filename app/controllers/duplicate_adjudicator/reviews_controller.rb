@@ -71,9 +71,9 @@ module DuplicateAdjudicator
       snapshots = inventory.snapshots(digests.uniq)
       copies = snapshots.values.flat_map(&:copies)
       records = inventory.records(copies, digest: snapshots.keys)
-      open_warnings = duplicate_warnings.where(problematic_id: copies.map(&:id), ignored: false, in_progress: false)
-        .pluck(:problematic_id, :id).group_by(&:first)
-      warning_groups = {}
+      warnings_by_copy = duplicate_warnings.where(problematic_id: copies.map(&:id))
+        .pluck(:problematic_id, :id, :ignored, :in_progress).group_by(&:first)
+      acknowledgment_groups = {}
       @page_link_plan = digests.uniq.map do |digest|
         snapshot = snapshots[digest]
         next({digest: digest, problem: "This group no longer has two indexed copies."}) unless snapshot && snapshot.copies.size > 1
@@ -90,17 +90,26 @@ module DuplicateAdjudicator
             "targets" => fingerprints}, purpose: "page-link-copies", expires_in: 30.minutes)
         end
         if fingerprints.empty?
-          warning_ids = snapshot.copies.flat_map { |item| open_warnings.fetch(item.id, []).map(&:last) }
-          if warning_ids.any?
-            warning_groups[digest] = {"keeper" => copy.public_id, "fingerprint" => snapshot.fingerprint, "warnings" => warning_ids}
+          warning_ids = snapshot.copies.flat_map do |item|
+            warnings_by_copy.fetch(item.id, []).filter_map { |_, id, ignored, in_progress| id if ignored == false && in_progress == false }
+          end
+          unwarned = snapshot.copies.reject { |item| warnings_by_copy.key?(item.id) }.map(&:public_id)
+          if unwarned.any?
+            saved = saved_review(digest)
+            unwarned -= saved.fetch("copies") if saved && saved["fingerprint"] == snapshot.fingerprint
+          end
+          if warning_ids.any? || unwarned.any?
+            acknowledgment_groups[digest] = {"keeper" => copy.public_id, "fingerprint" => snapshot.fingerprint,
+              "warnings" => warning_ids, "copies" => unwarned}
           end
         end
         {digest: digest, keeper: copy, entries: entries, token: token}
       end
-      if warning_groups.any?
-        @page_warning_groups = warning_groups.size
-        @page_warning_count = warning_groups.values.sum { |group| group.fetch("warnings").size }
-        @page_warning_token = storage_verifier.generate({"account" => current_user.id.to_s, "groups" => warning_groups},
+      if acknowledgment_groups.any?
+        @page_acknowledgment_groups = acknowledgment_groups.size
+        @page_warning_count = acknowledgment_groups.values.sum { |group| group.fetch("warnings").size }
+        @page_unwarned_count = acknowledgment_groups.values.sum { |group| group.fetch("copies").size }
+        @page_warning_token = storage_verifier.generate({"account" => current_user.id.to_s, "groups" => acknowledgment_groups},
           purpose: "acknowledge-page-warnings", expires_in: 30.minutes)
       end
       render partial: "page_link_plan", layout: false
@@ -151,7 +160,8 @@ module DuplicateAdjudicator
         save_page_keeper(keeper_copy)
       end
       render json: {results: results, fingerprint: fingerprint, linked: @link_complete,
-                    progress: @group_copy_progress, review: saved_review(@digest), notice: @review_feedback}
+                    progress: @group_copy_progress, review: saved_review(@digest),
+                    notice: [@review_feedback, @copy_review_error].compact.join(" ").presence}
     end
 
     def acknowledge_page_warnings
@@ -268,7 +278,7 @@ module DuplicateAdjudicator
         return render_comparison
       end
 
-      warning_ids = planned_warning_ids if params[:acknowledge] == "1"
+      warning_ids = planned_warning_ids([@left.id, @right.id]) if params[:acknowledge] == "1"
       batch_id = storage_operations.apply(@left, @right, digest: @digest, fingerprint: payload.fetch("fingerprint"),
         warnings: warning_ids || [])
       warning_error = update_storage_warnings(warning_ids, ignored: true)
@@ -278,6 +288,7 @@ module DuplicateAdjudicator
       @backup_anchor = "backup-#{batch_id}"
       refresh_link_completion
       load_warning_counts
+      acknowledge_linked_copies([@left.public_id, @right.public_id]) if params[:acknowledge] == "1"
       render_comparison
     rescue StorageOperations::Error => error
       @storage_error = error.linked ? "The paths share storage. Check the saved original. #{error.message}" : error.message
@@ -383,7 +394,11 @@ module DuplicateAdjudicator
       @warning_copy = params[:copy]
       load_warning_counts
       unless native_only
-        save_copy_acknowledgments(action, copy_ids)
+        begin
+          save_copy_acknowledgments(@digest, @snapshot, action, copy_ids, progress: @group_copy_progress)
+        rescue ReviewStore::Error
+          @copy_review_error = copy_acknowledgment_error
+        end
         load_saved_review
       end
       if changed.positive? || copy_ids.empty?
@@ -493,12 +508,14 @@ module DuplicateAdjudicator
       mounted_url("/review-import")
     end
 
-    def save_copy_acknowledgments(action, copy_ids)
-      review_store.update(@digest, @snapshot.fingerprint) do |state|
+    def save_copy_acknowledgments(digest, snapshot, action, copy_ids, progress: nil)
+      added = 0
+      review_store.update(digest, snapshot.fingerprint) do |state|
         if action == "acknowledge"
+          added = (copy_ids - state["copies"]).size
           state["copies"] |= copy_ids
-          saved_count = (@group_copy_progress[:unwarned] & state["copies"]).size
-          if state.dig("decision", "type") == "later" && saved_count + @ignored_warnings == @snapshot.copies.size
+          saved_count = (progress[:unwarned] & state["copies"]).size
+          if state.dig("decision", "type") == "later" && saved_count + progress[:acknowledged] == snapshot.copies.size
             preferred = state.dig("decision", "copy")
             state["decision"] = preferred ? {"type" => "prefer", "copy" => preferred} : nil
           end
@@ -510,8 +527,21 @@ module DuplicateAdjudicator
           end
         end
       end
+      added
+    end
+
+    def copy_acknowledgment_error
+      "ManyDupes could not save the copy acknowledgments. Check the plugin’s review data folder."
+    end
+
+    def acknowledge_linked_copies(copy_ids)
+      unwarned = copy_ids & @group_copy_progress[:unwarned]
+      return if unwarned.empty?
+
+      save_copy_acknowledgments(@digest, @snapshot, "acknowledge", unwarned, progress: @group_copy_progress)
+      load_saved_review
     rescue ReviewStore::Error
-      @copy_review_error = "Manyfold could not save the copy acknowledgments. Existing Manyfold warnings can be checked on the Problems screen."
+      @copy_review_error = copy_acknowledgment_error
     end
 
     def selected_targets(values)
@@ -603,11 +633,21 @@ module DuplicateAdjudicator
       end
       return {error: "The indexed copies changed. Review a new plan."} if count.nil?
 
-      states = warning_states(group_warnings(snapshot))
-      {acknowledged: count, fingerprint: snapshot.fingerprint, linked: queue_group_linked?(snapshot),
-       progress: copy_progress(snapshot, states), review: saved_review(digest)}
+      progress = copy_progress(snapshot, warning_states(group_warnings(snapshot)))
+      unwarned = group.fetch("copies", []) & progress[:unwarned]
+      copies_acknowledged, notice = save_page_copy_acknowledgments(digest, snapshot, progress, unwarned)
+      {acknowledged: count, copies_acknowledged: copies_acknowledged, notice: notice, fingerprint: snapshot.fingerprint,
+       linked: queue_group_linked?(snapshot), progress: progress, review: saved_review(digest)}
     rescue ActiveRecord::ActiveRecordError, Pundit::NotAuthorizedError
       {error: "Manyfold could not acknowledge the warnings for this group."}
+    end
+
+    def save_page_copy_acknowledgments(digest, snapshot, progress, copies)
+      return [0, nil] if copies.empty?
+
+      [save_copy_acknowledgments(digest, snapshot, "acknowledge", copies, progress: progress), nil]
+    rescue ReviewStore::Error
+      [0, copy_acknowledgment_error]
     end
 
     def page_keeper(digest, snapshot, rule)
@@ -643,12 +683,12 @@ module DuplicateAdjudicator
         next({copy: copy, status: :failed, message: "This copy is no longer in the indexed group."}) unless file
 
         pair = StoragePreview.call(keeper, file)
+        warning_ids = acknowledge ? planned_warning_ids([keeper.id, file.id]) : []
         if pair.status == :same_file
-          next({copy: copy, status: :shared, independent: pair.source_path != pair.target_path})
+          next({copy: copy, status: :shared, independent: pair.source_path != pair.target_path,
+                message: update_storage_warnings(warning_ids, ignored: true)})
         end
 
-        warning_targets = (@snapshot.copies.size == 2) ? [keeper.id, file.id] : [file.id]
-        warning_ids = acknowledge ? planned_warning_ids(warning_targets) : []
         id = storage_operations.apply_batch_member(keeper, file, digest: @digest,
           fingerprint: fingerprints.fetch(file.public_id), warnings: warning_ids)
         {copy: copy, status: :linked, id: id, independent: true, message: update_storage_warnings(warning_ids, ignored: true)}
@@ -656,6 +696,10 @@ module DuplicateAdjudicator
         {copy: copy, status: error.linked ? :attention : :failed, id: error.backup_id, message: error.message}
       end
       load_warning_counts
+      if acknowledge
+        linked_ids = @batch_results.filter_map { |entry| entry.fetch(:copy).public_id if [:linked, :shared].include?(entry[:status]) }
+        acknowledge_linked_copies([@batch_keeper.public_id, *linked_ids]) if linked_ids.any?
+      end
     end
 
     def group_storage_context(keeper)
@@ -685,7 +729,7 @@ module DuplicateAdjudicator
       @storage_operations ||= StorageOperations.new(@libraries)
     end
 
-    def planned_warning_ids(ids = (@snapshot.copies.size == 2) ? [@left.id, @right.id] : [@right.id])
+    def planned_warning_ids(ids)
       problems = group_warnings.where(problematic_id: ids, ignored: false, in_progress: false).to_a
       problems.each { |problem| authorize problem, :update? }
       problems.map(&:id)
@@ -731,13 +775,30 @@ module DuplicateAdjudicator
         .find_by(public_id: batch.fetch("target_file"))
       already_finished = storage_operations.state(batch) == ((action == :restore) ? "restored" : "purged")
       result = storage_operations.finish(params[:id], file, action)
-      flash[:alert] = update_storage_warnings(result["warnings"], ignored: false) if action == :restore && !already_finished
+      if action == :restore && !already_finished
+        warning_error = update_storage_warnings(result["warnings"], ignored: false)
+        review_error = reopen_restored_copy(result.fetch("digest"), result.fetch("target_file"))
+        flash[:alert] = [warning_error, review_error].compact.join(" ").presence
+      end
       flash[:notice] = (action == :restore) ? "Restored the original file." : "Purged the saved original."
       redirect_to backups_url(anchor: "backup-#{params[:id]}"), status: :see_other
     rescue StorageOperations::Error => error
       load_backups
       @backup_error = error.message
       render :backups, status: :unprocessable_content
+    end
+
+    def reopen_restored_copy(digest, public_id)
+      saved = review_store.read(digest)
+      return unless saved&.fetch("copies")&.include?(public_id)
+
+      snapshot = inventory.snapshot(digest)
+      return unless saved["fingerprint"] == snapshot.fingerprint
+
+      save_copy_acknowledgments(digest, snapshot, "reopen", [public_id])
+      nil
+    rescue ReviewStore::Error
+      "The original was restored. ManyDupes could not reopen its copy acknowledgment."
     end
 
     def backups_url(anchor: nil)

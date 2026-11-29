@@ -38,7 +38,7 @@ The default restore folder is `/mnt/3DPrints/duplicates`, as seen by the running
 3. Read the results. Already-shared files, newly linked files, failures, and links whose backups need attention are reported separately. Each retained original has a link to its record.
 4. Open **Restore backups** to restore or purge an original. The plugin verifies the current path and contents before acting. If the file has moved or changed, it retains the saved original for manual recovery.
 
-The plan’s **Acknowledge Manyfold warnings for linked copies** option starts checked. Use it to acknowledge applicable warnings automatically when linking. In a two-copy group it can acknowledge both warnings. Use the cards to acknowledge copies you choose to keep independent. Restoring an original reopens the warnings recorded by its link.
+The plan’s **Acknowledge keeper and linked copies** option starts checked. It updates native Manyfold duplicate warnings for those files and saves acknowledgments in ManyDupes for copies without a warning. Use the cards to acknowledge copies you choose to keep independent. Restoring an original reopens the warnings recorded by its link and any saved acknowledgment for the restored copy in your account.
 
 Retained originals still occupy disk space. **Restore backups** estimates the space that purging can reclaim using the allocated blocks of originals that are only linked from the backup directory. Treat that total as an upper bound. Snapshots and shared blocks can reduce actual savings.
 
@@ -46,7 +46,9 @@ Retained originals still occupy disk space. **Restore backups** estimates the sp
 
 Use **Bulk links for this page** above the queue. Choose a keeper rule and select **Review page link plan**. **Left copy** and **Right copy** use the pair that opens by default for each group. **Shortest path** uses the full library-relative filename. **Fewest folders** prefers shallower paths, and **Alphabetical path** sorts the full library-relative filename. Ties use index order.
 
-The plan covers the groups currently shown, including their copies in other libraries. Eligible targets start checked. Expand a group to inspect or uncheck individual targets. **Link checked copies and keep backups** processes the reviewed groups in order and lists the result for each copy. The next plan uses the groups currently on the page, including any that have moved forward. If a group has zero eligible copies and open Manyfold warnings, use **Acknowledge all Manyfold warnings** at the top of the plan. This covers the zero-eligible groups shown in that plan.
+The plan checks the groups currently shown, including their copies in other libraries. Eligible targets start checked. Expand a group to inspect or uncheck individual targets. The selected group count updates to match the group count used when you choose **Link checked copies and keep backups**. Results are listed for each copy. The next plan uses the groups currently on the page, including any that have moved forward.
+
+Use **Acknowledge groups with no link targets** to complete the acknowledgment step for groups with zero eligible copies. The plan shows how many open Manyfold warnings and copies without warnings this will cover. This also works for PDFs and images with no native warning. The files stay in place and warnings that Manyfold is still processing stay in the queue.
 
 ### Make a linked copy independent
 
