@@ -1,6 +1,8 @@
 <%= render "assets" %>
 
-<div class="da" data-turbo="false" data-review-namespace="<%= review_namespace %>" data-import-url="<%= review_import_url %>" data-import-csrf="<%= form_authenticity_token %>">
+<div class="da" data-turbo="false" data-review-namespace="<%= review_namespace %>"
+    data-review-refresh-url="<%= group_url(copies: @page, left: @left.public_id, right: @right.public_id) %>"
+    data-import-url="<%= review_import_url %>" data-import-csrf="<%= form_authenticity_token %>">
   <header class="da-header">
     <h1>Compare duplicate files</h1>
     <%= link_to t("manydupes.queue_link"), queue_url %>

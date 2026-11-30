@@ -1,5 +1,10 @@
 # ManyDupes release history
 
+## [0.11.3](https://github.com/truffshuff/manydupes/releases/tag/v0.11.3)
+
+- Fetch a fresh queue or comparison when returning to ManyDupes through browser history.
+- Reload expanded comparisons and discard previous bulk results when starting a new plan.
+
 ## [0.11.2](https://github.com/truffshuff/manydupes/releases/tag/v0.11.2)
 
 - Show how many groups were checked, how many can link, and how many are selected. Link progress uses the selected group count.
