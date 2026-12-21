@@ -308,9 +308,11 @@ class ControllerTest < ActionDispatch::IntegrationTest
   def test_needs_attention_reports_what_is_on_disk
     ids = link_all(duplicate("a/1.stl", "b/1.stl", "c/1.stl"))
     ids.each do |id|
+      # Write the copy before replacing the saved original, so it cannot reuse the freed inode.
       saved = SANDBOX.join("duplicates", id, "files").glob("**/*.stl").first
-      saved.delete
-      saved.write("a/1.stl")
+      copy = saved.sub_ext(".copy")
+      copy.write("a/1.stl")
+      File.rename(copy, saved)
       manifest = SANDBOX.join("duplicates", id, "manifest.json")
       manifest.write(JSON.generate(JSON.parse(manifest.read).merge("state" => "pending")))
     end

@@ -421,9 +421,11 @@ class StorageOperationsTest < Minitest::Test
     id = apply
     facts = @store.inspect_record(@store.read(id))
     assert_equal ["keeper", "original", false, true], facts.values_at("library", "saved", "same_file", "same_size")
+    # Write the copy before replacing the saved original, so it cannot reuse the freed inode.
     saved = saved_original(id)
-    saved.delete
-    saved.write("same bytes")
+    copy = saved.sub_ext(".copy")
+    copy.write("same bytes")
+    File.rename(copy, saved)
     facts = @store.inspect_record(@store.read(id))
     assert_equal ["keeper", "other"], facts.values_at("library", "saved")
     assert_equal 1, facts.dig("saved_file", "links")
