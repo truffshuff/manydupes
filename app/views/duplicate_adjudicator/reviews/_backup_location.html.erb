@@ -1,0 +1,3 @@
+<%= hidden_field_tag :view, @backup_view, id: nil %>
+<%= hidden_field_tag :age, @backup_age, id: nil if @backup_age %>
+<%= hidden_field_tag :page, @backup_page, id: nil if @backup_page.to_i > 1 %>

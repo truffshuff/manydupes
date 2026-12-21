@@ -1,0 +1,4 @@
+# Leave development files out of release ZIPs built with git archive.
+/.github export-ignore
+/test export-ignore
+/Gemfile export-ignore

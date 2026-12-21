@@ -3,5 +3,5 @@
   <%= tag.meta name: "turbo-visit-control", content: "reload" %>
   <%= tag.meta name: "turbo-cache-control", content: "no-cache" %>
   <%= tag.link rel: "stylesheet", href: asset_url("theme.css") %>
-  <%= javascript_include_tag asset_url("review.js"), defer: true, nonce: true %>
+  <%= javascript_include_tag asset_url(local_assigns.fetch(:script, "review.js")), defer: true, nonce: true %>
 <% end %>

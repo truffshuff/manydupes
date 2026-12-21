@@ -1,5 +1,18 @@
 # ManyDupes release history
 
+## 0.14.0
+
+- Purge several saved originals at once from **Restore backups**, including every one older than 7, 30, or 90 days. Records are split into waiting, needs attention, and finished, and long lists are paged.
+- Open **Needs review** quickly in libraries with many finished groups. The server now skips them, where the browser used to download and discard them.
+- Compare a group as one shared preview and a compact list of copies. Less common actions moved into **More** menus.
+- **Keep all copies** on a group now also acknowledges its open Manyfold warnings, like the bulk action. The queue then moves on to the next group.
+- Sort by estimated savings by default. Show thumbnails and savings in the queue, totals in the header, and savings in the page link plan.
+- Filter the queue by file type.
+- Link large groups over several short requests with progress, and hash the keeper once per request.
+- Keep reviews when a model is renamed or its preview or support flags change. Existing reviews carry over.
+- Cache the stylesheet and scripts, and list folders only when you use the filters.
+- Add controller and browser tests. Declare compatibility through Manyfold 0.156.
+
 ## 0.13.2
 
 - Update the queue as soon as you choose a library, folder, or sort order. Previously, a page link plan could use the unfiltered queue if you had not clicked **Filter**.

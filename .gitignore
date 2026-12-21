@@ -1,1 +1,4 @@
 /dist/
+Gemfile.lock
+.bundle
+vendor

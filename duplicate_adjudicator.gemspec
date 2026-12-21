@@ -9,5 +9,5 @@ Gem::Specification.new do |spec|
   spec.summary = "Review matching file checksums in Manyfold"
   spec.description = "An administrator's queue for comparing duplicate files and recording review decisions."
   spec.homepage = "https://github.com/truffshuff/manydupes"
-  spec.metadata = {"manyfold_version" => "~> 0.154.4"}
+  spec.metadata = {"manyfold_version" => ">= 0.154.4, < 0.157"}
 end

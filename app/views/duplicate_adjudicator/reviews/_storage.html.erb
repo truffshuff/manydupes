@@ -1,49 +1,10 @@
-<% if @storage || @storage_feedback || @storage_error || @batch_preview || @batch_results || @independent_plan %>
+<% if @storage_feedback || @storage_error || @batch_preview || @batch_results || @independent_plan %>
 <section class="da-panel da-section" aria-label="Hard links">
   <% if @storage_feedback %>
-    <p class="da-note" role="status" tabindex="-1" data-action-result><%= @storage_feedback %>
-      <%= link_to "View backup batch", backups_url(anchor: @backup_anchor) if @backup_anchor %>
-    </p>
+    <p class="da-note" role="status" tabindex="-1" data-action-result><%= @storage_feedback %></p>
   <% end %>
   <% if @storage_error %>
-    <p class="da-note" role="status" tabindex="-1" data-action-result>
-      <%= @storage_error %>
-      <%= link_to "View saved original", backups_url(anchor: @backup_anchor) if @backup_anchor && !@storage_feedback %>
-    </p>
-  <% end %>
-  <% if @storage %>
-    <% description = {
-      nonlocal: "A hard-link plan requires two filesystem-backed files.",
-      unavailable: "A regular file could not be read at each indexed path.",
-      same_file: "Both paths already use the same filesystem file. There is no second allocation to reclaim.",
-      size_changed: "The stored size differs from the index. Rescan before estimating savings.",
-      different_filesystems: "The selected files are on different devices. Hard links require the same mounted filesystem.",
-      linked_elsewhere: "The right copy already has other hard links. Changing only this path would leave its bytes allocated.",
-      different_attributes: "The selected files have different ownership or permissions. A hard link would share those attributes.",
-      possible: @storage.bytes ? "The right copy uses about #{number_to_human_size(@storage.bytes)} of allocated space. After linking, purging the saved original could reclaim up to that amount." :
-        "The pair appears eligible by filesystem metadata. Reclaimable bytes could not be estimated."
-    } %>
-    <p class="da-note" role="status" tabindex="-1" data-action-result><%= description.fetch(@storage.status) %></p>
-  <% end %>
-  <% if @storage_plan %>
-    <div class="da-storage-paths">
-      <p>Keep <code><%= @storage_plan.source %></code></p>
-      <p>Replace <code><%= @storage_plan.target %></code> with a hard link</p>
-      <p>Save the original under <code><%= @restore_root %>/&lt;batch&gt;/files/<%= @storage_plan.target %></code></p>
-      <p class="da-muted">The saved original occupies space until you purge it. The plugin verifies both files before changing the path.</p>
-    </div>
-    <%= form_with url: group_action_url("link"), method: :post, local: true, class: "da-storage-form", data: {inline_form: true} do %>
-      <%= hidden_field_tag :plan, @storage_token, id: nil %>
-      <label>
-        <%= check_box_tag :confirm, "1", false, id: nil, required: true %>
-        Replace the right copy with a hard link and keep its original as a backup
-      </label>
-      <label>
-        <%= check_box_tag :acknowledge, "1", true, id: nil %>
-        Acknowledge both copies after linking
-      </label>
-      <%= submit_tag "Link copies and keep backup", class: "da-button da-primary" %>
-    <% end %>
+    <p class="da-note" role="status" tabindex="-1" data-action-result><%= @storage_error %></p>
   <% end %>
   <%= render "batch_storage" %>
   <% if @independent_plan %>
@@ -55,8 +16,8 @@
       class: "da-storage-form", data: {inline_form: true} do %>
       <%= hidden_field_tag :plan, @independent_token, id: nil %>
       <label><%= check_box_tag :confirm, "1", false, id: nil, required: true %>
-        Store the right copy independently so I can edit it separately</label>
-      <%= submit_tag "Make right copy independent", class: "da-button da-primary" %>
+        Store this copy independently so I can edit it separately</label>
+      <%= submit_tag "Make copy independent", class: "da-button da-primary" %>
     <% end %>
   <% end %>
 </section>

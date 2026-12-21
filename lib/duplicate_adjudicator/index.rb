@@ -7,12 +7,21 @@ require "pathname"
 module DuplicateAdjudicator
   class Index
     GROUPS_PER_PAGE = 24
-    COPIES_PER_PAGE = 24
+    COPIES_PER_PAGE = 50
     SHA512 = /\A[0-9a-f]{128}\z/
 
     SAVINGS = "SUM(model_files.size) - MAX(model_files.size)"
 
-    Group = Struct.new(:digest, :count, :model_count, :savings, :example) do
+    # Manyfold media categories for each file type filter. "other" covers every remaining extension.
+    FILE_TYPES = {
+      "models" => [:model, :slicer],
+      "images" => [:image],
+      "documents" => [:document],
+      "archives" => [:archive],
+      "other" => nil
+    }.freeze
+
+    Group = Struct.new(:digest, :count, :model_count, :savings, :example_id, :example) do
       def cursor(sort)
         (sort == "savings") ? "#{savings}-#{digest}" : digest
       end
@@ -29,6 +38,11 @@ module DuplicateAdjudicator
     end
 
     Snapshot = Struct.new(:copies, :path_counts, :fingerprint) do
+      # Releases before 0.14.0 also reset reviews when a model was renamed or its preview or support flags changed.
+      def legacy_fingerprint
+        @legacy_fingerprint ||= Digest::SHA256.hexdigest(JSON.generate(copies.map(&:to_a)))
+      end
+
       def shared_path?(copy)
         path_counts.fetch(copy.storage_key) > 1
       end
@@ -53,24 +67,14 @@ module DuplicateAdjudicator
       @candidates = @files.without_special.where("model_files.size > 0").where.not(digest: [nil, ""])
     end
 
-    def groups(library_id:, search:, after:, folder: nil, sort: nil, limit: GROUPS_PER_PAGE + 1)
-      seeds = @candidates
-      seeds = seeds.where(models: {library_id: library_id}) if library_id
-      if folder
-        prefix = "#{folder}/"
-        seeds = seeds.where("models.path = :folder OR SUBSTR(models.path, 1, :length) = :prefix",
-          folder: folder, length: prefix.length, prefix: prefix)
+    # One Group per duplicated checksum, without its example file.
+    # Pass acknowledged to leave out groups whose copies all have an acknowledged warning, except those in always.
+    def rows(after: nil, sort: "savings", limit: nil, acknowledged: nil, always: [], **filters)
+      grouped = matching(**filters).group("model_files.digest").having("COUNT(*) > 1")
+      if acknowledged
+        remaining = "COUNT(*) > SUM(CASE WHEN model_files.id IN (#{acknowledged.to_sql}) THEN 1 ELSE 0 END)"
+        grouped = always.any? ? grouped.having("(#{remaining}) OR model_files.digest IN (:always)", always: always) : grouped.having(remaining)
       end
-      if search.present?
-        literal = ::ModelFile.sanitize_sql_like(search.downcase, "!")
-        seeds = seeds.where(
-          "LOWER(model_files.filename) LIKE :search ESCAPE '!' OR LOWER(models.path) LIKE :search ESCAPE '!' OR LOWER(models.name) LIKE :search ESCAPE '!'",
-          search: "%#{literal}%"
-        )
-      end
-      candidates = @candidates
-      candidates = candidates.where(digest: seeds.select(:digest)) if library_id || folder || search.present?
-      grouped = candidates.group("model_files.digest").having("COUNT(*) > 1")
       if sort == "savings"
         if after
           bytes, digest = after.split("-", 2)
@@ -82,14 +86,15 @@ module DuplicateAdjudicator
         grouped = grouped.where("model_files.digest > ?", after) if after
         grouped = grouped.order("model_files.digest")
       end
-      fields = [:digest, Arel.sql("COUNT(*)"), Arel.sql("COUNT(DISTINCT model_files.model_id)"), Arel.sql("MIN(model_files.id)")]
-      fields << Arel.sql(SAVINGS) if sort == "savings"
-      rows = grouped.limit(limit).pluck(*fields)
-      examples = file_records(@files.where(id: rows.map { |_, _, _, example_id| example_id })).index_by(&:id)
-      rows.filter_map do |digest, count, model_count, id, savings|
-        example = examples[id]
-        Group.new(digest: digest, count: count, model_count: model_count, savings: savings.to_i, example: example) if example
+      fields = ["COUNT(*)", "COUNT(DISTINCT model_files.model_id)", SAVINGS, "MIN(model_files.id)"].map { |sql| Arel.sql(sql) }
+      grouped.limit(limit).pluck(:digest, *fields).map do |digest, count, model_count, savings, example_id|
+        Group.new(digest: digest, count: count, model_count: model_count, savings: savings.to_i, example_id: example_id)
       end
+    end
+
+    def load_examples(groups)
+      examples = @files.where(id: groups.map(&:example_id)).preload(model: :library).index_by(&:id)
+      groups.each { |group| group.example = examples[group.example_id] }.select(&:example)
     end
 
     def snapshot(digest, lock: false)
@@ -125,11 +130,41 @@ module DuplicateAdjudicator
 
     def build_snapshot(copies)
       Snapshot.new(copies: copies, path_counts: copies.map(&:storage_key).tally,
-        fingerprint: Digest::SHA256.hexdigest(JSON.generate(copies.map(&:to_a))))
+        fingerprint: Digest::SHA256.hexdigest(JSON.generate(copies.map do |copy|
+          [copy.id, copy.public_id, copy.library_id, copy.path, copy.filename, copy.size]
+        end)))
     end
 
-    def file_records(relation)
-      relation.preload(model: :library).to_a
+    # Every candidate in the checksum groups where at least one copy matches the filters.
+    def matching(library_id: nil, folder: nil, search: nil, type: nil)
+      return @candidates unless library_id || folder || search.present? || type
+
+      seeds = @candidates
+      seeds = seeds.where(models: {library_id: library_id}) if library_id
+      if folder
+        prefix = "#{folder}/"
+        seeds = seeds.where("models.path = :folder OR SUBSTR(models.path, 1, :length) = :prefix",
+          folder: folder, length: prefix.length, prefix: prefix)
+      end
+      if search.present?
+        literal = ::ModelFile.sanitize_sql_like(search.downcase, "!")
+        seeds = seeds.where(
+          "LOWER(model_files.filename) LIKE :search ESCAPE '!' OR LOWER(models.path) LIKE :search ESCAPE '!' OR LOWER(models.name) LIKE :search ESCAPE '!'",
+          search: "%#{literal}%"
+        )
+      end
+      seeds = with_type(seeds, type) if type
+      @candidates.where(digest: seeds.select(:digest))
+    end
+
+    def with_type(files, type)
+      categories = FILE_TYPES.fetch(type)
+      extensions = (categories || FILE_TYPES.values.compact.flatten).flat_map { |category| ::MediaType.category_extensions(category) }
+      return categories ? files.none : files if extensions.empty?
+
+      patterns = extensions.uniq.map { |extension| "%.#{::ModelFile.sanitize_sql_like(extension.to_s.downcase, "!")}" }
+      condition = Array.new(patterns.size, "LOWER(model_files.filename) LIKE ? ESCAPE '!'").join(" OR ")
+      files.where(categories ? "(#{condition})" : "NOT (#{condition})", *patterns)
     end
   end
 end

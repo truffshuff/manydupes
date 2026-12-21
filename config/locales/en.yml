@@ -3,3 +3,72 @@ en:
     name: ManyDupes
     queue_description: Review files that share a checksum in Manyfold’s index.
     queue_link: ManyDupes queue
+    more: More
+    more_for: More actions for %{path}
+    kept_all:
+      one: Kept all copies and acknowledged 1 Manyfold warning.
+      other: Kept all copies and acknowledged %{count} Manyfold warnings.
+    summary:
+      loading: Counting groups…
+      groups:
+        one: About 1 group to review
+        other: About %{number} groups to review
+      savings: Up to %{size} of duplicate files
+      purge: "%{size} waiting to be purged"
+    filters:
+      type: File type
+      all_types: All file types
+      models: 3D models
+      images: Images
+      documents: Documents
+      archives: Archives
+      other: Other files
+      savings: Largest estimated savings
+      checksum: Checksum order
+    queue:
+      savings: Up to %{size} saved
+    comparison:
+      other_files:
+        one: 1 other file in model
+        other: "%{count} other files in model"
+      copies: Copies in this group
+      preview: Preview shared by every copy
+      choose_keeper: Choose as keeper
+      choose_keeper_for: Choose as keeper and review links, %{path}
+      review_plan: Review hard-link plan
+      warning:
+        acknowledged: Warning acknowledged
+        open: Warning open
+        in_progress: Warning in progress
+        none: No Manyfold warning
+    plan:
+      savings: Up to %{size} after purge
+      continue: Continue linking
+      acknowledge_others: To acknowledge a copy you keep independent, use its More menu.
+      progress: Linked %{done} of %{total} copies so far.
+    backups:
+      title: Restore backups
+      views: Saved originals
+      pending: Waiting to be purged
+      attention: Needs attention
+      finished: Finished
+      age: Linked
+      any_age: Any time
+      older_than: More than %{count} days ago
+      apply: Apply
+      empty_pending: No saved originals are waiting. They appear here after you link copies.
+      empty_attention: No saved originals need attention.
+      empty_finished: No saved originals have been restored or purged yet.
+      empty_age: No saved originals are that old.
+      bulk: Purge several backups
+      bulk_help: Purging permanently deletes the saved originals. Linked copies stay in Manyfold. Each one is checked first and kept if anything has changed.
+      select: Select %{path}
+      select_page: Select all on this page
+      select_all:
+        one: Select the 1 matching backup
+        other: Select all %{count} matching backups
+      confirm: Permanently delete the selected originals
+      purge: Purge selected
+      previous: Previous page
+      next: Next page
+      page: Page %{page} of %{pages}

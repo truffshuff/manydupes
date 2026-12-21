@@ -1,20 +1,26 @@
 <% @groups.each do |group| %>
-  <% label = @queue_review[group.digest] %>
-  <% warning_status = native_warning_status(@queue_copy_progress.fetch(group.digest, {open: 0, in_progress: 0})) %>
+  <% label = queue_label(group.digest) %>
+  <% progress = @queue_copy_progress.fetch(group.digest, {open: 0, in_progress: 0}) %>
+  <% warning_status = native_warning_status(progress) %>
   <% completed = label && !warning_status %>
   <% status = warning_status || label %>
+  <% thumbnail = thumbnail_url(group.example) %>
   <details class="da-group" data-review-digest="<%= group.digest %>" data-queue-cursor="<%= group.cursor(@sort) %>" data-group-url="<%= group_url(group.digest, after: @queue_entry_after) %>"
       data-fingerprint="<%= @queue_snapshots[group.digest]&.fingerprint %>" data-review-label="<%= label %>" data-copy-progress="<%= @queue_copy_progress[group.digest].to_json %>"
-      data-link-complete="<%= label == "All copies linked" %>"
-      data-saved-review="<%= @queue_saved_reviews[group.digest].to_json %>"
-      <%= "hidden" if @review_view.nil? && completed %>>
+      data-link-complete="false"
+      data-saved-review="<%= @queue_saved_reviews[group.digest].to_json %>">
     <summary>
+      <% if thumbnail %>
+        <%= image_tag thumbnail, loading: "lazy", decoding: "async", alt: "", class: "da-thumbnail" %>
+      <% else %>
+        <span class="da-thumbnail da-file-type" aria-hidden="true"><%= File.extname(group.example.filename).delete(".").first(5).upcase.presence || "FILE" %></span>
+      <% end %>
       <span class="da-group-name">
         <strong><%= group.example.filename %></strong>
         <span class="da-muted"><%= group.example.model.library.name %> / <%= group.example.model.path %></span>
       </span>
       <span class="da-group-count"><%= pluralize(group.count, "copy") %> in <%= pluralize(group.model_count, "model") %>
-        <% if @sort %><span class="da-muted"> · <%= number_to_human_size(group.savings) %> estimated savings</span><% end %>
+        <span class="da-muted"><%= t("manydupes.queue.savings", size: number_to_human_size(group.savings)) %></span>
       </span>
       <span class="da-group-action">
         <span class="da-muted" data-queue-status <%= "hidden" unless status %>><%= status %></span>

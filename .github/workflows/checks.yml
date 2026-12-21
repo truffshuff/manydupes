@@ -17,19 +17,18 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
-      - name: Install development tools
-        run: gem install standard:1.57.0 erb_lint:0.9.0 minitest:6.1.0 --no-document
+          bundler-cache: true
       - name: Lint Ruby and ERB
         run: |
-          standardrb
-          erb_lint --lint-all
-      - name: Run unit tests and check JavaScript syntax
+          bundle exec standardrb
+          bundle exec erb_lint --lint-all
+      - name: Check JavaScript syntax
         run: |
-          ruby test/storage_operations_test.rb
-          ruby test/review_store_test.rb
-          ruby test/package_test.rb
-          ruby test/index_test.rb
           node --check lib/duplicate_adjudicator/review.js
+          node --check lib/duplicate_adjudicator/backups.js
+      - name: Run tests
+        run: |
+          for test in test/*_test.rb; do bundle exec ruby "$test"; done
       - name: Build and check the release package
         run: |
           git archive --format=zip --prefix=duplicate_adjudicator/ -o "$RUNNER_TEMP/duplicate_adjudicator.zip" HEAD

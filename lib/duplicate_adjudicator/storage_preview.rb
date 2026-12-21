@@ -47,9 +47,10 @@ module DuplicateAdjudicator
       inode = nil
       first_path = nil
       different_path = false
+      roots = {}
       linked = copies.all? do |copy|
         library = libraries[copy.library_id]
-        path = resolve_path(library, File.join(copy.path, copy.filename))
+        path = resolve_path(library, File.join(copy.path, copy.filename), roots)
         stat = path&.lstat
         next false unless stat&.file? && stat.size == copy.size
         next false if distinct_paths && stat.nlink < 2
@@ -70,13 +71,13 @@ module DuplicateAdjudicator
       path if path&.lstat&.file?
     end
 
-    def self.resolve_path(library, indexed)
+    def self.resolve_path(library, indexed, roots = {})
       return unless library&.storage_service == "filesystem"
 
       relative = Pathname.new(indexed)
       return if relative.absolute? || relative.each_filename.any? { |part| part == ".." }
 
-      root = Pathname.new(library.path).realpath
+      root = roots[library.path] ||= Pathname.new(library.path).realpath
       path = root.join(relative).cleanpath
       path if path != root && path.realpath == path
     end

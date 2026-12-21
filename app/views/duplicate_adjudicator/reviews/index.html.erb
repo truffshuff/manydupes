@@ -6,7 +6,7 @@
     <div class="da-brand">
       <span class="da-brand-mark" aria-hidden="true"><span></span></span>
       <h1><%= t("manydupes.name") %></h1>
-      <p><%= t("manydupes.queue_description") %></p>
+      <p data-queue-summary data-summary-url="<%= summary_url %>" role="status"><%= t("manydupes.queue_description") %></p>
     </div>
     <div class="da-actions da-header-action">
       <%= link_to "Manyfold duplicate warnings", native_duplicate_warnings_url, class: "da-button" %>
@@ -21,7 +21,7 @@
       <%= link_to "All groups", queue_url(review: "all"),
         aria: {current: @review_view == "all" ? "page" : nil} %>
     </nav>
-    <%= form_with url: queue_url(library: nil, folder: nil, q: nil, after: nil, sort: nil), method: :get, local: true, class: "da-panel da-filters",
+    <%= form_with url: queue_url(library: nil, folder: nil, q: nil, type: nil, after: nil, sort: nil), method: :get, local: true, class: "da-panel da-filters",
       autocomplete: "off", data: {queue_filters: true} do %>
       <%= hidden_field_tag :review, @review_view, id: nil if @review_view %>
       <div>
@@ -38,27 +38,38 @@
         <%= search_field_tag :q, @search, maxlength: 160, autocomplete: "off", class: "form-control" %>
       </div>
       <div>
+        <%= label_tag :type, t("manydupes.filters.type") %>
+        <%= select_tag :type, options_for_select(DuplicateAdjudicator::Index::FILE_TYPES.keys.map { |type| [t("manydupes.filters.#{type}"), type] }, @type),
+          include_blank: t("manydupes.filters.all_types"), class: "form-select" %>
+      </div>
+      <div>
         <%= label_tag :sort, "Sort by" %>
-        <%= select_tag :sort, options_for_select([["Checksum order", ""], ["Largest estimated savings", "savings"]], @sort), class: "form-select" %>
+        <%= select_tag :sort, options_for_select([[t("manydupes.filters.savings"), "savings"], [t("manydupes.filters.checksum"), "checksum"]], @sort), class: "form-select" %>
       </div>
       <%= submit_tag "Filter", class: "da-button da-primary" %>
-      <% if @library || @folder || @search.present? %>
-        <%= link_to "Clear", queue_url(library: nil, folder: nil, q: nil, after: nil), class: "da-button" %>
+      <% if @library || @folder || @type || @search.present? %>
+        <%= link_to "Clear", queue_url(library: nil, folder: nil, q: nil, type: nil, after: nil), class: "da-button" %>
       <% end %>
     <% end %>
 
-    <% if @library || @folder || @search.present? %>
+    <% if @library || @folder || @type || @search.present? %>
       <p class="da-muted">A group is listed if any copy matches the filter. Comparisons and page link plans include all of its copies, even those outside the filter.</p>
     <% end %>
 
-    <% if @sort %>
-      <p class="da-muted">Savings estimates use indexed file sizes. The hard-link plan checks storage eligibility and allocated space.</p>
-    <% end %>
+    <p class="da-note" data-queue-notice role="status" tabindex="-1" hidden></p>
 
-    <% if @groups.empty? %>
+    <% if @groups.empty? && !@next_page %>
       <div class="da-panel">
         <h2>No matching groups</h2>
-        <p><%= @after ? "You’ve reached the end of these results." : "No files with duplicate indexed checksums match these filters." %></p>
+        <p>
+          <% if @after %>
+            You’ve reached the end of these results.
+          <% elsif @review_view.nil? %>
+            No groups need review with these filters. <%= link_to "Show all groups", queue_url(review: "all") %>
+          <% else %>
+            No files with duplicate indexed checksums match these filters.
+          <% end %>
+        </p>
       </div>
     <% else %>
       <% unless SiteSettings.demo_mode_enabled? %>
@@ -83,15 +94,12 @@
         <%= render "queue_rows" %>
       </div>
       <% if @review_view.nil? %>
-        <% reviewable = @groups.any? do |group|
-          !@queue_review[group.digest] || native_warning_status(@queue_copy_progress.fetch(group.digest))
-        end %>
         <p class="da-load-status" data-queue-loading role="status" hidden>Loading more groups to review…</p>
         <div class="da-actions" data-queue-error hidden>
           <p class="da-muted" role="status">Could not load more review groups.</p>
           <button type="button" class="da-button" data-queue-retry>Retry loading groups</button>
         </div>
-        <p class="da-panel da-muted" data-queue-empty <%= "hidden" if @next_page || reviewable %>>
+        <p class="da-panel da-muted" data-queue-empty hidden>
           No more groups need review. <%= link_to "Show all groups", queue_url(review: "all") %>
         </p>
       <% end %>

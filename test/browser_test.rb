@@ -1,0 +1,192 @@
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require_relative "support/manyfold_app"
+require "capybara/cuprite"
+require "capybara/minitest"
+
+Capybara.app = ManyfoldApp
+Capybara.server = :puma, {Silent: true}
+Capybara.default_max_wait_time = 5
+Capybara.register_driver(:chrome) do |app|
+  options = ENV["CI"] ? {"no-sandbox" => nil} : {}
+  Capybara::Cuprite::Driver.new(app, js_errors: true, window_size: [1400, 1000], process_timeout: 30, browser_options: options)
+end
+Capybara.default_driver = :chrome
+
+class BrowserTest < Minitest::Test
+  include Capybara::DSL
+  include Capybara::Minitest::Assertions
+  include LibraryFixtures
+
+  Reviews = DuplicateAdjudicator::ReviewsController
+  ROOT = "/duplicate_adjudicator"
+
+  def setup
+    super
+    ActionController::Base.allow_forgery_protection = true
+    @link_seconds = Reviews.link_seconds
+  end
+
+  def teardown
+    Reviews.link_seconds = @link_seconds
+    Capybara.reset_sessions!
+  end
+
+  def test_keeping_all_copies_moves_to_the_next_group
+    duplicate("a/first.stl", "b/first.stl", content: "x" * 3000)
+    duplicate("a/second.stl", "b/second.stl", content: "x" * 2000)
+    visit ROOT
+    assert_text "About 2 groups to review"
+    open_group "first.stl"
+    click_button "Keep all copies"
+    assert_no_selector ".da-group", text: "first.stl"
+    assert_selector "[data-queue-notice]", text: "first.stl · Kept all copies and acknowledged 2 Manyfold warnings."
+    assert_match "second.stl", evaluate_script("document.activeElement.textContent")
+    assert_text "About 1 group to review"
+    assert_equal 2, Problem.including_ignored.where(ignored: true).count
+  end
+
+  def test_review_later_keeps_the_group_in_the_queue
+    duplicate("a/first.stl", "b/first.stl")
+    visit ROOT
+    open_group "first.stl"
+    click_button "Review later"
+    assert_selector "[data-queue-notice]", text: "Saved for later."
+    assert_selector ".da-group:not([open])", text: "first.stl"
+  end
+
+  def test_finished_groups_are_replaced_until_the_queue_is_empty
+    30.times { |i| duplicate("a/#{i}.stl", "b/#{i}.stl", content: "x" * (i + 1)) }
+    visit ROOT
+    assert_selector ".da-group", count: 24
+    select "Keep all copies", from: "Keeper rule"
+    click_button "Keep all copies and acknowledge warnings"
+    assert_selector ".da-group", count: 6
+    assert_text "Kept all copies in 24 groups."
+    click_button "Keep all copies and acknowledge warnings"
+    assert_text "No more groups need review."
+    assert_equal 0, Problem.count
+  end
+
+  def test_links_a_group_over_several_requests_without_more_clicks
+    Reviews.link_seconds = 0
+    files = duplicate(*("a".."e").map { |name| "#{name}/1.stl" })
+    visit ROOT
+    open_group "1.stl"
+    first(:button, "Choose as keeper").click
+    assert_text "4 copies eligible to link"
+    click_button "Link selected copies and keep backups"
+    assert_text "4 linked"
+    assert_no_button "Continue linking"
+    assert_equal 1, files.map { |file| inode(file) }.uniq.size
+    assert_selector ".da-batch-results a", text: "View saved original", count: 4
+  end
+
+  def test_links_a_page_over_several_requests
+    Reviews.link_seconds = 0
+    first = duplicate("a/1.stl", "bb/1.stl", "cc/1.stl", content: "x" * 9000)
+    second = duplicate("a/2.stl", "bb/2.stl", content: "x" * 5000)
+    visit ROOT
+    click_button "Review page link plan"
+    assert_text(/3 copies selected in 2 groups\. Up to .* after purge\./)
+    click_button "Link checked copies and keep backups"
+    assert_text "Finished linking 2 selected groups. 3 linked."
+    [first, second].each { |files| assert_equal 1, files.map { |file| inode(file) }.uniq.size }
+    assert_text "No more groups need review."
+  end
+
+  def test_purges_selected_and_then_all_backups
+    link_through_browser
+    visit "#{ROOT}/backups"
+    assert_button "Purge selected", disabled: true
+    first("[data-purge-choice]").check
+    assert_text "1 backup selected"
+    check "Permanently delete the selected originals"
+    click_button "Purge selected"
+    assert_selector ".da-backup", count: 2
+    assert_equal 2, saved_originals.size
+
+    File.write(saved_originals.first, "damaged")
+    check "Select all on this page"
+    check "Permanently delete the selected originals"
+    click_button "Purge selected"
+    assert_text "Purged 1 backup"
+    assert_text "1 backup kept."
+    assert_selector "[data-purge-errors] li", count: 1
+    assert_equal 1, saved_originals.size
+  end
+
+  def test_selects_backups_on_every_page
+    link_through_browser
+    previous = Reviews.send(:remove_const, :BACKUPS_PER_PAGE)
+    Reviews.const_set(:BACKUPS_PER_PAGE, 1)
+    visit "#{ROOT}/backups"
+    assert_selector ".da-backup", count: 1
+    check "Select all 3 matching backups"
+    assert_text "3 backups selected"
+    check "Permanently delete the selected originals"
+    click_button "Purge selected"
+    assert_text "Purged 3 backups"
+    assert_empty saved_originals
+  ensure
+    Reviews.send(:remove_const, :BACKUPS_PER_PAGE)
+    Reviews.const_set(:BACKUPS_PER_PAGE, previous)
+  end
+
+  def test_menus_close_and_copies_can_be_acknowledged_one_at_a_time
+    duplicate("a/1.txt", "b/1.txt", warnings: false)
+    visit ROOT
+    open_group "1.txt"
+    menus = all(".da-copy [data-menu] > summary")
+    menus.last.click
+    assert_button "Acknowledge copy", count: 1
+    menus.first.click
+    assert_selector "[data-menu][open]", count: 1
+    find("[data-menu][open] summary").send_keys(:escape)
+    assert_no_selector "[data-menu][open]"
+    all(".da-copy [data-menu] > summary").first.click
+    click_button "Acknowledge copy"
+    assert_text "1 of 2 copies acknowledged"
+    assert_selector "[data-copy-warning-status]", text: "Copy acknowledged", count: 1
+  end
+
+  def test_folders_load_when_the_filters_are_used
+    duplicate("Sets/a/1.stl", "Other/1.stl")
+    visit ROOT
+    assert_selector "#folder option", visible: :all, count: 1
+    find("#folder").hover
+    assert_selector "#folder option", visible: :all, text: "Sets"
+    select "Sets", from: "Folder"
+    assert_current_path(/folder=Sets/)
+    assert_selector ".da-group", count: 1
+  end
+
+  def test_works_on_a_narrow_screen_without_sideways_scrolling
+    duplicate("a/very/long/folder/name/for/a/model/that/keeps/going/1.png", "b/1.png")
+    page.current_window.resize_to(390, 844)
+    visit ROOT
+    open_group "1.png"
+    assert_button "Choose as keeper", count: 2
+    assert_operator evaluate_script("document.documentElement.scrollWidth"), :<=, 390
+  ensure
+    page.current_window.resize_to(1400, 1000)
+  end
+
+  private
+
+  def open_group(name)
+    find(".da-group > summary", text: name).click
+    assert_selector ".da-group[open] [data-comparison]"
+  end
+
+  def link_through_browser
+    duplicate("a/1.stl", "bb/1.stl", "cc/1.stl", "dd/1.stl")
+    visit ROOT
+    click_button "Review page link plan"
+    click_button "Link checked copies and keep backups"
+    assert_text "3 linked"
+  end
+
+  def saved_originals = SANDBOX.glob("duplicates/*/files/**/*.stl")
+end

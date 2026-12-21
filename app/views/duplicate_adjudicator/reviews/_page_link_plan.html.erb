@@ -6,6 +6,8 @@
     <p class="da-note">
       Checked <%= pluralize(@page_link_plan.size, "group") %>. <%= pluralize(eligible_groups, "group") %> can link copies.
       Keeper rule <strong><%= @page_link_rule %></strong>.
+      <% total = @page_link_plan.sum { |group| group.fetch(:entries, []).sum { |entry| entry[:plan]&.pair&.bytes.to_i } } %>
+      <% if total.positive? %><strong><%= t("manydupes.plan.savings", size: number_to_human_size(total)) %></strong>.<% end %>
       Originals are retained under <code><%= @restore_root %></code>.
     </p>
     <% if @page_warning_token %>
@@ -31,13 +33,16 @@
           <% end %>
           <details class="da-page-link-group" data-page-link-group="<%= group.fetch(:digest) %>" data-page-link-token="<%= group[:token] %>">
             <% eligible = group.fetch(:entries).count { |entry| entry[:plan] } %>
-            <summary>Keep <strong><%= copy_label(group.fetch(:keeper)) %></strong> · <%= pluralize(eligible, "eligible copy", "eligible copies") %></summary>
+            <summary>Keep <strong><%= copy_label(group.fetch(:keeper)) %></strong> · <%= pluralize(eligible, "eligible copy", "eligible copies") %>
+              <% bytes = group.fetch(:entries).sum { |entry| entry[:plan]&.pair&.bytes.to_i } %>
+              <% if bytes.positive? %><span class="da-muted">· <%= t("manydupes.plan.savings", size: number_to_human_size(bytes)) %></span><% end %>
+            </summary>
             <ul>
               <% group.fetch(:entries).each do |entry| %>
                 <% copy = entry.fetch(:copy) %>
                 <li>
                   <% if entry[:plan] %>
-                    <label><%= check_box_tag "targets[]", copy.public_id, true, id: nil %><span><%= copy_label(copy) %></span></label>
+                    <label><%= check_box_tag "targets[]", copy.public_id, true, id: nil, data: {bytes: entry[:plan].pair.bytes.to_i} %><span><%= copy_label(copy) %></span></label>
                   <% else %>
                     <%= copy_label(copy) %> · <%= entry[:status] == :shared ? "Already shares the keeper’s file." : entry.fetch(:message) %>
                   <% end %>

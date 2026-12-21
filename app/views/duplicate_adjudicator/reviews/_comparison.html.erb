@@ -2,74 +2,86 @@
     <% unless @link_complete.nil? %> data-link-complete="<%= @link_complete %>"<% end %>
     data-copy-progress="<%= @group_copy_progress.to_json %>"
     data-saved-review="<%= @saved_review.to_json %>">
-  <div class="da-comparison-heading">
-    <p><%= pluralize(@snapshot.copies.size, "indexed copy") %> in <%= pluralize(@snapshot.copies.map(&:model_id).uniq.size, "model") %>
-      across <%= pluralize(@snapshot.copies.map(&:library_id).uniq.size, "library") %>.</p>
-    <p class="da-muted" data-copy-acknowledgment-count role="status"><%= @link_complete ? "All copies linked" : "#{@ignored_warnings} of #{@snapshot.copies.size} copies acknowledged" %></p>
-    <%= link_to "Manyfold duplicate warnings", native_duplicate_warnings_url %>
-    <details class="da-checksum">
-      <summary>Recorded SHA-512 checksum</summary>
-      <code><%= @digest %></code>
-    </details>
-  </div>
-
   <% if @snapshot.path_counts.values.any? { |count| count > 1 } %>
     <p class="da-note">Some records point to the same indexed storage path. Treat those records as one location when choosing a copy.</p>
   <% end %>
 
-  <% selected_sides = {@left.id => "Compare left", @right.id => "Compare right"} %>
-  <% selected_copies = selected_sides.keys.map { |id| @copy_by_id.fetch(id) } %>
-  <% cards = selected_copies + @compare_copies.reject { |copy| selected_sides.key?(copy.id) } %>
-  <div class="da-compare" data-copy-columns="<%= [cards.size, 4].min %>">
-    <% cards.each do |copy| %>
-      <%= render "copy", file: @records.fetch(copy.id), copy: copy, side: selected_sides[copy.id] %>
-    <% end %>
-  </div>
+  <div class="da-compare">
+    <aside class="da-shared-preview" aria-label="<%= t("manydupes.comparison.preview") %>">
+      <%= render "preview", file: @preview_file %>
+      <p><strong><%= number_to_human_size(@snapshot.copies.first.size) %></strong> per copy</p>
+      <p><%= pluralize(@snapshot.copies.size, "indexed copy") %> in <%= pluralize(@snapshot.copies.map(&:model_id).uniq.size, "model") %>
+        across <%= pluralize(@snapshot.copies.map(&:library_id).uniq.size, "library") %></p>
+      <p class="da-muted" data-copy-acknowledgment-count role="status"><%= @link_complete ? "All copies linked" : "#{@ignored_warnings} of #{@snapshot.copies.size} copies acknowledged" %></p>
+      <details class="da-checksum">
+        <summary>SHA-512 checksum</summary>
+        <code><%= @digest %></code>
+      </details>
+    </aside>
 
-  <% if @total_pages > 1 %>
-    <nav aria-label="Indexed copies pages" class="da-actions">
-      <% compare = {left: @left.public_id, right: @right.public_id} %>
-      <% if @page > 1 %>
-        <%= link_to "Previous copies", group_url(@digest, **compare, copies: @page - 1), class: "da-button", data: {inline_link: true, scroll_to_pair: true} %>
-      <% end %>
-      <span>Page <%= @page %> of <%= @total_pages %></span>
-      <% if @page < @total_pages %>
-        <%= link_to "More copies", group_url(@digest, **compare, copies: @page + 1), class: "da-button", data: {inline_link: true, scroll_to_pair: true} %>
-      <% end %>
-    </nav>
-  <% end %>
+    <div class="da-copy-column">
+      <ul class="da-copies" aria-label="<%= t("manydupes.comparison.copies") %>">
+        <% @listed_copies.each do |copy| %>
+          <%= render "copy", file: @records.fetch(copy.id), copy: copy %>
+        <% end %>
+      </ul>
 
-  <% if @warning_feedback && !@warning_copy %>
-    <p class="da-note" role="status" tabindex="-1" data-action-result><%= @warning_feedback %></p>
-  <% end %>
-  <% if @copy_review_error && !@warning_copy %>
-    <p class="da-note" role="alert" tabindex="-1" data-action-result><%= @copy_review_error %></p>
-  <% end %>
+      <% if @total_pages > 1 %>
+        <nav aria-label="Indexed copies pages" class="da-actions">
+          <% if @page > 1 %>
+            <%= link_to "Previous copies", group_url(@digest, copies: @page - 1), class: "da-button", data: {inline_link: true, scroll_to_pair: true} %>
+          <% end %>
+          <span>Page <%= @page %> of <%= @total_pages %></span>
+          <% if @page < @total_pages %>
+            <%= link_to "More copies", group_url(@digest, copies: @page + 1), class: "da-button", data: {inline_link: true, scroll_to_pair: true} %>
+          <% end %>
+        </nav>
+      <% end %>
 
-  <% unless SiteSettings.demo_mode_enabled? %>
-    <div class="da-review-actions" data-decision-panel>
-      <%= form_with url: group_action_url("decision", left: nil), method: :post, local: true,
-        class: "da-actions", data: {inline_form: true} do %>
-        <%= hidden_field_tag :fingerprint, @snapshot.fingerprint, id: nil %>
-        <%= button_tag "Keep all copies", name: "decision", value: "keep", class: "da-button" %>
-        <%= button_tag "Mark reviewed", name: "decision", value: "reviewed", class: "da-button" %>
-        <%= button_tag "Review later", name: "decision", value: "later", class: "da-button" %>
-        <%= button_tag "Clear decision", name: "decision", value: "clear",
-          class: "da-button da-quiet", data: {clear_decision: true}, hidden: !@saved_review&.dig("decision") %>
+      <%= render "storage" %>
+
+      <% if @warning_feedback && !@warning_copy %>
+        <p class="da-note" role="status" tabindex="-1" data-action-result><%= @warning_feedback %></p>
       <% end %>
-      <% if @review_feedback %>
-        <p class="da-note" data-action-result role="status" tabindex="-1"><%= @review_feedback %></p>
+      <% if @copy_review_error && !@warning_copy %>
+        <p class="da-note" role="alert" tabindex="-1" data-action-result><%= @copy_review_error %></p>
       <% end %>
-      <p class="da-muted" data-decision-status role="status" hidden></p>
+
+      <% unless SiteSettings.demo_mode_enabled? %>
+        <div class="da-review-actions" data-decision-panel>
+          <div class="da-actions">
+            <%= form_with url: group_action_url("decision", left: nil), method: :post, local: true,
+              class: "da-actions", data: {inline_form: true} do %>
+              <%= hidden_field_tag :fingerprint, @snapshot.fingerprint, id: nil %>
+              <%= button_tag "Keep all copies", name: "decision", value: "keep", class: "da-button da-primary" %>
+              <%= button_tag "Review later", name: "decision", value: "later", class: "da-button" %>
+            <% end %>
+            <details class="da-menu" data-menu>
+              <summary class="da-button"><%= t("manydupes.more") %></summary>
+              <div class="da-menu-items">
+                <%= form_with url: group_action_url("decision", left: nil), method: :post, local: true, data: {inline_form: true} do %>
+                  <%= hidden_field_tag :fingerprint, @snapshot.fingerprint, id: nil %>
+                  <%= button_tag "Mark reviewed", name: "decision", value: "reviewed", class: "da-button" %>
+                  <%= button_tag "Clear decision", name: "decision", value: "clear",
+                    class: "da-button", data: {clear_decision: true}, hidden: !@saved_review&.dig("decision") %>
+                <% end %>
+                <% if @group_copy_progress[:open].positive? %>
+                  <%= button_to "Acknowledge #{pluralize(@group_copy_progress[:open], "Manyfold warning")}",
+                    group_action_url("warnings"), params: {warning_action: "acknowledge", native_only: "1", fingerprint: @snapshot.fingerprint},
+                    class: "da-button", form: {data: {inline_form: true, scroll_to_result: true, native_warning_action: true}} %>
+                <% end %>
+              </div>
+            </details>
+          </div>
+          <% if @review_feedback %>
+            <p class="da-note" data-action-result role="status" tabindex="-1"><%= @review_feedback %></p>
+          <% end %>
+          <p class="da-muted" data-decision-status role="status" hidden></p>
+        </div>
+      <% end %>
+      <% if @group_copy_progress[:in_progress].positive? %>
+        <p class="da-muted" role="status">Manyfold is still processing a duplicate warning in this group.</p>
+      <% end %>
     </div>
-  <% end %>
-
-  <%= render "storage" %>
-  <% if @group_copy_progress[:open].positive? && !SiteSettings.demo_mode_enabled? %>
-    <%= button_to "Acknowledge #{pluralize(@group_copy_progress[:open], "Manyfold warning")}",
-      group_action_url("warnings"), params: {warning_action: "acknowledge", native_only: "1", fingerprint: @snapshot.fingerprint},
-      class: "da-button", form: {data: {inline_form: true, scroll_to_result: true, native_warning_action: true}} %>
-  <% elsif @group_copy_progress[:in_progress].positive? %>
-    <p class="da-muted" role="status">Manyfold is still processing a duplicate warning in this group.</p>
-  <% end %>
+  </div>
 </section>
