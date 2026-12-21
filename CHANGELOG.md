@@ -1,5 +1,10 @@
 # ManyDupes release history
 
+## 0.15.5
+
+- Recognize saved originals and linked copies after the share holding them is mounted again. Network and FUSE shares can get a new device number each time they are mounted, while their inode numbers stay the same. ManyDupes used to require both to match, so every record made before a remount needed attention, and purging or restoring it failed. It now accepts a new device number when the inode number matches and the file is on the same share as the restore folder.
+- Opening **Saved originals** marks every finished link as linked in one pass, so they move to **Waiting to be purged** together. Earlier versions did this only for the records on the page.
+
 ## 0.15.4
 
 - **Needs attention** now shows what ManyDupes found on disk. A summary groups the records by how their library file and saved original compare with what each record expected. Each record that needs review shows the same details, including the file identities it recorded and found. It reads file details only, never file contents, and stops after 15 seconds on very large lists.

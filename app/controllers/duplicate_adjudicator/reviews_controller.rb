@@ -850,6 +850,12 @@ module DuplicateAdjudicator
       @libraries = policy_scope(::Library).to_a
       @restore_root = storage_operations.root
       batches = storage_operations.batches
+      # Records from links that finished but were not marked linked. Earlier versions left these
+      # behind, and the share's device number may have changed since.
+      unfinished = batches.select { |batch| batch["state"] == "pending" }
+      if unfinished.any? && !::SiteSettings.demo_mode_enabled? && storage_operations.settle(unfinished).any?
+        batches = storage_operations.batches
+      end
       @pending_bytes = storage_operations.pending_bytes(batches)
       views = BACKUP_VIEWS.flat_map { |view, states| states.map { |state| [state, view] } }.to_h
       by_view = batches.group_by { |batch| views.fetch(batch.fetch("state")) }
@@ -873,8 +879,6 @@ module DuplicateAdjudicator
       @backup_page = page.clamp(1, @backup_pages)
       @batches = matching.slice((@backup_page - 1) * BACKUPS_PER_PAGE, BACKUPS_PER_PAGE) || []
       @backup_states = @batches.to_h { |batch| [batch.fetch("id"), storage_operations.state(batch)] }
-      unfinished = @batches.select { |batch| batch["state"] == "pending" && @backup_states[batch.fetch("id")] == "linked" }
-      storage_operations.settle(unfinished) if unfinished.any? && !::SiteSettings.demo_mode_enabled?
       load_attention_report(matching) if @backup_view == "attention"
       # Waiting originals can be purged. Records that stopped before saving an original can be cleared.
       @bulk_action = {"pending" => "purge", "attention" => "clear"}[@backup_view]

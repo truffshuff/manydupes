@@ -433,6 +433,26 @@ class StorageOperationsTest < Minitest::Test
     assert_equal "missing", @store.inspect_record(@store.read(id))["library"]
   end
 
+  def test_accepts_a_new_device_number_for_the_same_inode_on_the_share
+    id = apply
+    manifest = @root.join(id, "manifest.json")
+    batch = JSON.parse(manifest.read)
+    remounted = %w[keeper_inode original_inode].to_h { |key| [key, [batch[key][0] + 208, batch[key][1]]] }
+    manifest.write(JSON.generate(batch.merge(remounted)))
+    assert_equal "linked", @store.state(@store.read(id))
+    assert_equal ["keeper", "original"], @store.inspect_record(@store.read(id)).values_at("library", "saved")
+    assert_operator @store.reclaimable_bytes(@store.read(id)), :>, 0
+
+    # A different inode number is still a different file.
+    manifest.write(JSON.generate(batch.merge("original_inode" => [batch["original_inode"][0], batch["original_inode"][1] + 1])))
+    assert_equal "attention", @store.state(@store.read(id))
+
+    manifest.write(JSON.generate(batch.merge(remounted, "state" => "pending")))
+    assert_equal [id], @store.settle([@store.read(id)])
+    assert_equal "linked", @store.batches.first["state"]
+    assert_equal "purged", @store.finish(id, @right, :purge)["state"]
+  end
+
   private
 
   def apply(plan = @store.plan(@left, @right))

@@ -293,16 +293,23 @@ class ControllerTest < ActionDispatch::IntegrationTest
     assert SANDBOX.join("duplicates", ids.last).exist?
   end
 
-  def test_a_finished_link_moves_to_waiting_once_shown
-    id = link_all(duplicate("a/1.stl", "b/1.stl")).first
-    manifest = SANDBOX.join("duplicates", id, "manifest.json")
-    manifest.write(JSON.generate(JSON.parse(manifest.read).merge("state" => "pending")))
+  def test_finished_links_move_to_waiting_after_the_share_is_mounted_again
+    ids = link_all(duplicate("a/1.stl", "b/1.stl", "c/1.stl"))
+    ids.each do |id|
+      # A remounted share keeps its inode numbers but gets a new device number.
+      manifest = SANDBOX.join("duplicates", id, "manifest.json")
+      batch = JSON.parse(manifest.read)
+      moved = %w[keeper_inode original_inode].to_h { |key| [key, [batch[key][0] + 208, batch[key][1]]] }
+      manifest.write(JSON.generate(batch.merge(moved, "state" => "pending")))
+    end
     SANDBOX.join("duplicates", ".manydupes-index.json").delete
     get "#{ROOT}/backups", params: {view: "attention"}
-    assert_select "#backup-#{id}", text: /Linked/
+    assert_select "[aria-current=page]", "Needs attention (0)"
     get "#{ROOT}/backups"
-    assert_select "[aria-current=page]", "Waiting to be purged (1)"
-    assert_select "#backup-#{id} [data-purge-choice]", 1
+    assert_select "[aria-current=page]", "Waiting to be purged (2)"
+    assert_select "[data-purge-choice]", 2
+    post "#{ROOT}/backups/#{ids.first}/purge", params: {confirm: "1"}, headers: {Accept: "application/json"}
+    assert_response :success
   end
 
   def test_needs_attention_reports_what_is_on_disk

@@ -206,7 +206,7 @@ module DuplicateAdjudicator
       return 0 if %w[restored purged].include?(batch["state"])
 
       saved = regular_stat(backup_path(batch))
-      return 0 unless saved && saved.nlink == 1 && identity(saved) == batch["original_inode"]
+      return 0 unless saved && saved.nlink == 1 && same_file?(saved, batch["original_inode"])
 
       saved.blocks.to_i * 512
     rescue SystemCallError
@@ -234,18 +234,22 @@ module DuplicateAdjudicator
     def state(batch)
       return batch.fetch("state") if %w[restored purged].include?(batch.fetch("state"))
 
-      live = identity(regular_stat(@mount.join(batch.fetch("target"))))
-      saved = identity(regular_stat(backup_path(batch)))
+      live_stat = regular_stat(@mount.join(batch.fetch("target")))
+      saved_stat = regular_stat(backup_path(batch))
+      saved = !saved_stat.nil?
+      live_original = same_file?(live_stat, batch["original_inode"])
+      live_keeper = same_file?(live_stat, batch["keeper_inode"])
+      saved_original = same_file?(saved_stat, batch["original_inode"])
       # Linking stopped partway. Versions before 0.15.2 left these records behind.
       if batch["state"] == "pending"
         return "no_backup" unless saved
-        return "not_replaced" if live == batch["original_inode"] && saved == batch["original_inode"]
+        return "not_replaced" if live_original && saved_original
       end
-      return (batch["state"] == "detached") ? "detached" : "linked" if live == batch["keeper_inode"] && saved == batch["original_inode"]
-      return "original_in_place" if live == batch["original_inode"] && saved == batch["original_inode"]
-      return "restored" if live == batch["original_inode"] && !saved && %w[linked detached].include?(batch["state"])
-      return "purged" if live == batch["keeper_inode"] && !saved && %w[linked detached].include?(batch["state"])
-      return "original_in_place" if live == batch["original_inode"] && !saved
+      return (batch["state"] == "detached") ? "detached" : "linked" if live_keeper && saved_original
+      return "original_in_place" if live_original && saved_original
+      return "restored" if live_original && !saved && %w[linked detached].include?(batch["state"])
+      return "purged" if live_keeper && !saved && %w[linked detached].include?(batch["state"])
+      return "original_in_place" if live_original && !saved
 
       "attention"
     rescue SystemCallError
@@ -281,7 +285,7 @@ module DuplicateAdjudicator
         end
 
         if saved
-          unless identity(regular_stat(backup)) == batch["original_inode"]
+          unless same_file?(regular_stat(backup), batch["original_inode"])
             raise Error, "The saved file changed. The backup was left in place."
           end
 
@@ -322,9 +326,8 @@ module DuplicateAdjudicator
         next "missing" unless stat
         next "not_file" unless stat.file?
 
-        case identity(stat)
-        when batch["original_inode"] then "original"
-        when batch["keeper_inode"] then "keeper"
+        if same_file?(stat, batch["original_inode"]) then "original"
+        elsif same_file?(stat, batch["keeper_inode"]) then "keeper"
         else "other"
         end
       end
@@ -336,16 +339,27 @@ module DuplicateAdjudicator
        "recorded" => {"original" => batch["original_inode"], "keeper" => batch["keeper_inode"]}}
     end
 
-    # Record linking that finished when its last update was lost. Skipped if another operation is running.
-    def settle(batches)
+    # Record linking that finished when its last update was lost, for up to the given seconds.
+    # Returns the ids it updated. Skipped if another operation is running.
+    def settle(batches, seconds: 10)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+      settled = {}
       with_lock(create: false) do
         batches.each do |listed|
+          break if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
           batch = read(listed.fetch("id"))
-          write_manifest(batch.merge("state" => "linked")) if batch && batch["state"] == "pending" && state(batch) == "linked"
+          next unless batch && batch["state"] == "pending" && state(batch) == "linked"
+
+          settled[batch.fetch("id")] = batch.merge("state" => "linked")
+          write_manifest(settled[batch.fetch("id")], index: false)
         end
+      ensure
+        write_index(read_index.merge(settled)) if settled.any?
       end
+      settled.keys
     rescue Error, SystemCallError
-      nil
+      settled&.keys || []
     end
 
     private
@@ -524,7 +538,7 @@ module DuplicateAdjudicator
 
     def verify_current!(path, digest, expected_inode)
       stat = regular_stat(path)
-      unless stat && identity(stat) == expected_inode
+      unless same_file?(stat, expected_inode)
         raise Error, "The stored file changed. The backup was left in place."
       end
 
@@ -581,6 +595,20 @@ module DuplicateAdjudicator
       [identity(stat), stat.size, stat.mtime.to_r.to_s, stat.mode, stat.uid, stat.gid]
     end
 
+    # Whether stat is the file recorded as [device, inode]. A network or FUSE share can get a new
+    # device number each time it is mounted while its inode numbers stay the same. ManyDupes only
+    # links files on one share, so a changed device number is accepted for files on that share now.
+    def same_file?(stat, recorded)
+      return false unless stat && recorded
+
+      current = identity(stat)
+      current == recorded || (current[1] == recorded[1] && current[0] == share_device)
+    end
+
+    def share_device
+      @share_device ||= @mount.stat.dev
+    end
+
     def identity(stat)
       [stat.dev, stat.ino] if stat
     end
@@ -625,7 +653,7 @@ module DuplicateAdjudicator
       @root.join(batch.fetch("id"), "files", batch.fetch("target"))
     end
 
-    def write_manifest(batch)
+    def write_manifest(batch, index: true)
       directory = safe_directory(@root.join(batch.fetch("id")))
       temporary = directory.join(".manifest-#{SecureRandom.uuid}")
       File.open(temporary, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |file|
@@ -635,7 +663,7 @@ module DuplicateAdjudicator
       end
       File.rename(temporary, directory.join("manifest.json"))
       sync_directory(directory)
-      index_manifest(batch)
+      index_manifest(batch) if index
     ensure
       File.unlink(temporary) if temporary&.exist?
     end
