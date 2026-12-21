@@ -305,6 +305,24 @@ class ControllerTest < ActionDispatch::IntegrationTest
     assert_select "#backup-#{id} [data-purge-choice]", 1
   end
 
+  def test_needs_attention_reports_what_is_on_disk
+    ids = link_all(duplicate("a/1.stl", "b/1.stl", "c/1.stl"))
+    ids.each do |id|
+      saved = SANDBOX.join("duplicates", id, "files").glob("**/*.stl").first
+      saved.delete
+      saved.write("a/1.stl")
+      manifest = SANDBOX.join("duplicates", id, "manifest.json")
+      manifest.write(JSON.generate(JSON.parse(manifest.read).merge("state" => "pending")))
+    end
+    SANDBOX.join("duplicates", ".manydupes-index.json").delete
+    get "#{ROOT}/backups", params: {view: "attention"}
+    assert_select "[data-attention-report] li", 1
+    assert_select "[data-attention-report] li", text: /2.*linked to the keeper.*different file than recorded.*same size/m
+    assert_select "[data-record-facts]", 2
+    with_setting(:attention_report_seconds, -1) { get "#{ROOT}/backups", params: {view: "attention"} }
+    assert_select "[data-attention-report]", 0
+  end
+
   def test_purges_as_json_and_reports_a_changed_file
     files = duplicate("a/1.stl", "b/1.stl", "c/1.stl")
     ids = link_all(files)

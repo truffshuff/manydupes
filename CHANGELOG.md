@@ -1,5 +1,9 @@
 # ManyDupes release history
 
+## 0.15.4
+
+- **Needs attention** now shows what ManyDupes found on disk. A summary groups the records by how their library file and saved original compare with what each record expected. Each record that needs review shows the same details, including the file identities it recorded and found. It reads file details only, never file contents, and stops after 15 seconds on very large lists.
+
 ## 0.15.3
 
 - **Clear selected** now also handles records where linking stopped after the original was saved but before the copy was replaced. Their saved original is the same file that is still in your library, so clearing removes that extra link and the record. Nothing is lost.

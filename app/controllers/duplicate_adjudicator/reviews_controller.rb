@@ -14,6 +14,8 @@ module DuplicateAdjudicator
       "finished" => %w[restored purged]
     }.freeze
     BACKUP_AGES = [7, 30, 90].freeze
+    # Time allowed to look at every record in Needs attention for its summary.
+    class_attribute :attention_report_seconds, default: 15, instance_writer: false, instance_predicate: false
     ASSETS = {"theme.css" => "text/css", "review.js" => "application/javascript", "backups.js" => "application/javascript"}
       .to_h { |name, mime| [name, {mime: mime, body: Engine.root.join("lib/duplicate_adjudicator", name).read}] }
       .each_value { |asset| asset[:version] = Digest::SHA256.hexdigest(asset[:body]).first(16) }.freeze
@@ -873,11 +875,30 @@ module DuplicateAdjudicator
       @backup_states = @batches.to_h { |batch| [batch.fetch("id"), storage_operations.state(batch)] }
       unfinished = @batches.select { |batch| batch["state"] == "pending" && @backup_states[batch.fetch("id")] == "linked" }
       storage_operations.settle(unfinished) if unfinished.any? && !::SiteSettings.demo_mode_enabled?
+      load_attention_report(matching) if @backup_view == "attention"
       # Waiting originals can be purged. Records that stopped before saving an original can be cleared.
       @bulk_action = {"pending" => "purge", "attention" => "clear"}[@backup_view]
       @purge_choices = @bulk_action ? matching.map { |batch| [batch.fetch("id"), batch["allocation_bytes"].to_i] } : []
     rescue StorageOperations::Error => error
       @backup_error = error.message
+    end
+
+    # Group the records in Needs attention by what is on disk, so people can see why they need review.
+    def load_attention_report(records)
+      @record_facts = {}
+      @attention_report = Hash.new(0)
+      @attention_checked = 0
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + attention_report_seconds
+      records.each do |batch|
+        break if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+        facts = storage_operations.inspect_record(batch)
+        @record_facts[batch.fetch("id")] = facts
+        @attention_report[facts.values_at("library", "saved", "same_file", "same_size")] += 1
+        @attention_checked += 1
+      end
+    rescue StorageOperations::Error, SystemCallError
+      @attention_report = nil
     end
 
     def backup_time(batch)

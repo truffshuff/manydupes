@@ -417,6 +417,20 @@ class StorageOperationsTest < Minitest::Test
     assert_equal "linked", @store.batches.first["state"]
   end
 
+  def test_inspects_what_is_on_disk_for_a_record
+    id = apply
+    facts = @store.inspect_record(@store.read(id))
+    assert_equal ["keeper", "original", false, true], facts.values_at("library", "saved", "same_file", "same_size")
+    saved = saved_original(id)
+    saved.delete
+    saved.write("same bytes")
+    facts = @store.inspect_record(@store.read(id))
+    assert_equal ["keeper", "other"], facts.values_at("library", "saved")
+    assert_equal 1, facts.dig("saved_file", "links")
+    @right_path.delete
+    assert_equal "missing", @store.inspect_record(@store.read(id))["library"]
+  end
+
   private
 
   def apply(plan = @store.plan(@left, @right))

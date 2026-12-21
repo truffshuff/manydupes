@@ -49,6 +49,24 @@
       </form>
     <% end %>
 
+    <% if @attention_report.present? %>
+      <section class="da-panel da-section" data-attention-report>
+        <h2><%= t("manydupes.inspect.title") %></h2>
+        <p class="da-muted">
+          <%= t("manydupes.inspect.help") %>
+          <% if @attention_checked < @backup_total %><%= t("manydupes.inspect.partial", checked: number_with_delimiter(@attention_checked), total: number_with_delimiter(@backup_total)) %><% end %>
+        </p>
+        <ul>
+          <% @attention_report.sort_by { |_, count| -count }.each do |(library, saved, same_file, same_size), count| %>
+            <li><strong><%= number_with_delimiter(count) %></strong> ·
+              <%= t("manydupes.inspect.library.#{library}") %> · <%= t("manydupes.inspect.saved.#{saved}") %>
+              <% if same_file %>· <%= t("manydupes.inspect.same_file") %><% elsif library != "missing" && saved != "missing" %>· <%= t(same_size ? "manydupes.inspect.same_size" : "manydupes.inspect.different_size") %><% end %>
+            </li>
+          <% end %>
+        </ul>
+      </section>
+    <% end %>
+
     <% if @batches.empty? && !@backup_error %>
       <p class="da-muted"><%= t(@backup_age ? "manydupes.backups.empty_age" : "manydupes.backups.empty_#{@backup_view}") %></p>
     <% end %>
@@ -80,6 +98,12 @@
             <%= t("manydupes.backups.manual") %>
           <% end %>
         </p>
+        <% if (facts = @record_facts&.dig(id)) && !clearable && !%w[linked detached restored purged].include?(state) %>
+          <p class="da-muted" data-record-facts>
+            <%= t("manydupes.inspect.library.#{facts["library"]}") %> · <%= t("manydupes.inspect.saved.#{facts["saved"]}") %>.
+            <code><%= {recorded: facts["recorded"], library: facts["library_file"], saved: facts["saved_file"]}.to_json %></code>
+          </p>
+        <% end %>
 
         <% unless %w[restored purged].include?(state) %>
           <details class="da-checksum">

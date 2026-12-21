@@ -51,6 +51,25 @@ en:
       continue: Continue linking
       acknowledge_others: To acknowledge a copy you keep independent, use its More menu.
       progress: Linked %{done} of %{total} copies so far.
+    inspect:
+      title: What ManyDupes found on disk
+      help: Each record is compared with the files it recorded when linking started. Only file details are read, not contents.
+      partial: Checked %{checked} of %{total} records before the time limit.
+      same_file: both are the same file on disk, but not the one recorded
+      same_size: the two files are the same size
+      different_size: the two files are different sizes
+      library:
+        missing: The library file is missing
+        not_file: The library path is not a regular file
+        original: The library file is still the original
+        keeper: The library file is linked to the keeper
+        other: The library file is a different file than recorded
+      saved:
+        missing: no saved original
+        not_file: the saved original is not a regular file
+        original: the saved original is the recorded original
+        keeper: the saved original is linked to the keeper
+        other: the saved original is a different file than recorded
     backups:
       title: Saved originals
       estimate: Up to this much, based on the space each file used when it was linked.

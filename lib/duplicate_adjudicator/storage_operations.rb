@@ -314,6 +314,28 @@ module DuplicateAdjudicator
       end
     end
 
+    # What is on disk now for a record, compared with what it recorded. Reads file metadata only.
+    def inspect_record(batch)
+      live = plain_stat(@mount.join(batch.fetch("target")))
+      saved = plain_stat(backup_path(batch))
+      role = lambda do |stat|
+        next "missing" unless stat
+        next "not_file" unless stat.file?
+
+        case identity(stat)
+        when batch["original_inode"] then "original"
+        when batch["keeper_inode"] then "keeper"
+        else "other"
+        end
+      end
+      facts = ->(stat) { stat && {"inode" => identity(stat), "links" => stat.nlink, "bytes" => stat.size} }
+      {"library" => role.call(live), "saved" => role.call(saved),
+       "same_file" => !!(live && saved && identity(live) == identity(saved)),
+       "same_size" => !!(live && saved && live.size == saved.size),
+       "library_file" => facts.call(live), "saved_file" => facts.call(saved),
+       "recorded" => {"original" => batch["original_inode"], "keeper" => batch["keeper_inode"]}}
+    end
+
     # Record linking that finished when its last update was lost. Skipped if another operation is running.
     def settle(batches)
       with_lock(create: false) do
@@ -366,6 +388,12 @@ module DuplicateAdjudicator
       true
     rescue Error, SystemCallError
       false
+    end
+
+    def plain_stat(path)
+      path.lstat
+    rescue Errno::ENOENT, Errno::ENOTDIR, Errno::ELOOP
+      nil
     end
 
     def read_manifest(directory)
