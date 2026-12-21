@@ -8,9 +8,14 @@ require "capybara/minitest"
 Capybara.app = ManyfoldApp
 Capybara.server = :puma, {Silent: true}
 Capybara.default_max_wait_time = 5
-Capybara.register_driver(:chrome) do |app|
-  options = ENV["CI"] ? {"no-sandbox" => nil} : {}
-  Capybara::Cuprite::Driver.new(app, js_errors: true, window_size: [1400, 1000], process_timeout: 30, browser_options: options)
+# Machines without a mouse, such as CI runners, report a touch screen. Choose the pointer type for each driver.
+{chrome: {hover: 2, pointer: 4}, touch: {hover: 1, pointer: 2}}.each do |name, type|
+  Capybara.register_driver(name) do |app|
+    options = {"blink-settings" => "primaryHoverType=#{type[:hover]},availableHoverTypes=#{type[:hover]}," \
+      "primaryPointerType=#{type[:pointer]},availablePointerTypes=#{type[:pointer]}"}
+    options["no-sandbox"] = nil if ENV["CI"]
+    Capybara::Cuprite::Driver.new(app, js_errors: true, window_size: [1400, 1000], process_timeout: 30, browser_options: options)
+  end
 end
 Capybara.default_driver = :chrome
 
@@ -160,6 +165,14 @@ class BrowserTest < Minitest::Test
     select "Sets", from: "Folder"
     assert_current_path(/folder=Sets/)
     assert_selector ".da-group", count: 1
+  end
+
+  def test_folders_load_right_away_on_a_touch_screen
+    duplicate("Sets/a/1.stl", "Other/1.stl")
+    Capybara.using_driver(:touch) do
+      visit ROOT
+      assert_selector "#folder option", visible: :all, text: "Sets"
+    end
   end
 
   def test_works_on_a_narrow_screen_without_sideways_scrolling
