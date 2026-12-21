@@ -25,4 +25,36 @@ class ReviewStoreTest < Minitest::Test
       assert_nil first.read(digest)["decision"]
     end
   end
+
+  def test_carries_over_a_review_with_an_equivalent_fingerprint
+    with_store do |store|
+      store.update(DIGEST, "old") { |state| state["copies"] |= ["one"] }
+      store.update(DIGEST, "new", previous: "old") { |state| state["copies"] |= ["two"] }
+      assert_equal({"fingerprint" => "new", "copies" => %w[one two]}, store.read(DIGEST))
+      store.update(DIGEST, "changed", previous: "unrelated") {}
+      assert_empty store.read(DIGEST)["copies"]
+    end
+  end
+
+  def test_lists_groups_saved_for_later_and_rebuilds_a_damaged_list
+    with_store do |store, directory|
+      assert_empty store.later
+      other = "a" * 128
+      [DIGEST, other].each { |digest| store.update(digest, "f") { |state| state["decision"] = {"type" => "later"} } }
+      assert_equal [DIGEST, other].sort, store.later.sort
+      store.update(other, "f") { |state| state["decision"] = {"type" => "keep"} }
+      assert_equal [DIGEST], store.later
+      File.write(File.join(directory, "1", ".later.json"), "{")
+      assert_equal [DIGEST], store.later
+      assert_equal [DIGEST, other].sort, store.reviewed_digests.sort
+    end
+  end
+
+  private
+
+  DIGEST = "f" * 128
+
+  def with_store
+    Dir.mktmpdir { |directory| yield DuplicateAdjudicator::ReviewStore.new(directory, 1), directory }
+  end
 end

@@ -5,6 +5,8 @@ DuplicateAdjudicator::Engine.routes.draw do
   get "folders", to: "duplicate_adjudicator/reviews#folders"
   get "theme.css", to: "duplicate_adjudicator/reviews#theme", defaults: {format: :css}, format: false
   get "review.js", to: "duplicate_adjudicator/reviews#script", defaults: {format: :js}, format: false
+  get "backups.js", to: "duplicate_adjudicator/reviews#backups_script", defaults: {format: :js}, format: false
+  get "summary", to: "duplicate_adjudicator/reviews#summary"
   get "group/:digest", to: "duplicate_adjudicator/reviews#show", as: :group
   post "page-links/plan", to: "duplicate_adjudicator/reviews#page_link_plan"
   post "page-links/apply", to: "duplicate_adjudicator/reviews#apply_page_links"

@@ -277,6 +277,33 @@ class StorageOperationsTest < Minitest::Test
     assert_equal @left_path.stat.ino, third_path.stat.ino
   end
 
+  def test_a_batch_hashes_an_unchanged_keeper_once
+    hashed = []
+    store = Class.new(DuplicateAdjudicator::StorageOperations) do
+      private
+
+      define_method(:verify!) do |path, *arguments|
+        hashed << path
+        super(path, *arguments)
+      end
+    end.new([@library_a, @library_b], root: @root.to_s)
+    copies = %w[One Two Three].map do |name|
+      @right_path.dirname.join("#{name}.stl").write("same bytes")
+      Copy.new(Model.new(@library_b), "Parts/#{name}.stl", 10, name)
+    end
+    link = ->(copy) do
+      store.apply_batch_member(@left, copy, digest: @digest, warnings: [], fingerprint: store.plan(@left, copy).batch_fingerprint)
+    end
+    copies.first(2).each(&link)
+    assert_equal 1, hashed.count(@left_path)
+    assert_equal 3, hashed.size
+
+    @left_path.write("new  bytes")
+    assert_raises(DuplicateAdjudicator::StorageOperations::Error) { link.call(copies.last) }
+    assert_equal 2, hashed.count(@left_path)
+    assert_equal "same bytes", @right_path.dirname.join("Three.stl").read
+  end
+
   def test_detach_after_purge_keeps_bytes_and_other_paths
     id = apply
     @store.finish(id, @right, :purge)

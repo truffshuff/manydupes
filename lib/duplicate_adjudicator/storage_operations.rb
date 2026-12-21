@@ -87,7 +87,7 @@ module DuplicateAdjudicator
         end
 
         pair = checked.pair
-        verify!(pair.source_path, digest, pair.source)
+        batch_member ? verify_keeper!(pair.source_path, digest, pair.source) : verify!(pair.source_path, digest, pair.source)
         verify!(pair.target_path, digest, pair.target)
 
         id = SecureRandom.uuid
@@ -186,18 +186,19 @@ module DuplicateAdjudicator
     end
 
     def pending_bytes(batches)
-      batches.sum do |batch|
-        next 0 if %w[restored purged].include?(batch["state"])
+      batches.sum { |batch| reclaimable_bytes(batch) }
+    end
 
-        saved = regular_stat(backup_path(batch))
-        if saved && saved.nlink == 1 && identity(saved) == batch["original_inode"]
-          saved.blocks.to_i * 512
-        else
-          0
-        end
-      rescue SystemCallError
-        0
-      end
+    # Allocated space that purging this saved original can release.
+    def reclaimable_bytes(batch)
+      return 0 if %w[restored purged].include?(batch["state"])
+
+      saved = regular_stat(backup_path(batch))
+      return 0 unless saved && saved.nlink == 1 && identity(saved) == batch["original_inode"]
+
+      saved.blocks.to_i * 512
+    rescue SystemCallError
+      0
     end
 
     def read(id)
@@ -356,6 +357,15 @@ module DuplicateAdjudicator
 
       verify!(path, digest, stat)
       stat
+    end
+
+    # Hash a batch's keeper once. Later copies only need its inode and content metadata to be unchanged.
+    def verify_keeper!(path, digest, stat)
+      verified = [path, digest, content_stamp(stat)]
+      return assert_unchanged!(path, stat) if @verified_keeper == verified
+
+      verify!(path, digest, stat)
+      @verified_keeper = verified
     end
 
     def verify!(path, digest, expected)

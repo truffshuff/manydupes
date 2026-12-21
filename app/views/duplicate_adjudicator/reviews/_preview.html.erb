@@ -1,0 +1,14 @@
+<% if file.has_render? %>
+  <% format = file.attachment_attacher.derivatives[:render].extension.presence || "png" %>
+  <%= image_tag native_file_url(file, derivative: "render", format: format),
+    loading: "lazy", alt: "Preview of #{file.filename}", class: "da-preview" %>
+<% elsif file.is_image? %>
+  <%= image_tag native_file_url(file, derivative: "preview", format: file.extension),
+    loading: "lazy", alt: "Preview of #{file.filename}", class: "da-preview" %>
+<% elsif file.is_3d_model? || file.is_slicer_file? %>
+  <details class="da-render" data-preview>
+    <summary>Load 3D preview</summary>
+    <template><iframe data-preview-url="<%= native_file_url(file, embed: "true") %>" title="3D preview of <%= file.filename %>"></iframe></template>
+    <noscript><%= link_to "Open 3D preview", native_file_url(file, embed: "true") %></noscript>
+  </details>
+<% end %>

@@ -1,95 +1,66 @@
 <% warning_state = @warning_states[copy.id] %>
 <% keeper = @preferred_copy == copy %>
-<article class="da-panel da-copy" data-copy-id="<%= copy.public_id %>" data-copy-side="<%= side %>"
+<li class="da-copy" data-copy-id="<%= copy.public_id %>"
     data-keeper="<%= keeper %>" data-warning-state="<%= warning_state %>"<% if @keeper_updated == copy.public_id %> tabindex="-1" data-action-result<% end %>>
-  <% if keeper %>
-    <p class="da-copy-side">Keeper</p>
-  <% end %>
-  <h2><%= file.filename %></h2>
-  <p><%= link_to file.model.name, core_routes.model_path(file.model) %></p>
-  <p class="da-path"><%= file.model.library.name %> / <%= copy.indexed_path %></p>
-
-  <% collections = @collections_by_model.fetch(file.model_id, []) %>
-  <% if collections.any? %>
-    <ul class="da-badges" aria-label="Collections">
-      <% collections.each do |collection| %>
-        <li class="da-pill"><%= link_to collection.name, core_routes.collection_path(collection) %></li>
-      <% end %>
-    </ul>
-  <% end %>
-
-  <% if file.has_render? %>
-    <% format = file.attachment_attacher.derivatives[:render].extension.presence || "png" %>
-    <%= image_tag native_file_url(file, derivative: "render", format: format),
-      loading: "lazy", alt: "Preview of #{file.filename}", class: "da-preview" %>
-  <% elsif file.is_image? %>
-    <%= image_tag native_file_url(file, format: file.extension),
-      loading: "lazy", alt: "Preview of #{file.filename}", class: "da-preview" %>
-  <% elsif file.is_3d_model? || file.is_slicer_file? %>
-    <details class="da-render" data-preview>
-      <summary>Load 3D preview</summary>
-      <template><iframe data-preview-url="<%= native_file_url(file, embed: "true") %>" title="3D preview of <%= file.filename %>"></iframe></template>
-      <noscript><%= link_to "Open 3D preview", native_file_url(file, embed: "true") %></noscript>
-    </details>
-  <% end %>
-
-  <dl class="da-facts">
-    <div><dt>Indexed size</dt><dd><%= number_to_human_size(copy.size) %></dd></div>
-    <div><dt>Other files in model</dt><dd><%= [@model_file_counts.fetch(copy.model_id, 1) - 1, 0].max %></dd></div>
-  </dl>
-
-  <% roles = roles_for(copy, file) %>
-  <% if roles.any? %>
-    <ul class="da-badges" aria-label="File roles">
-      <% roles.each do |role| %>
-        <li class="da-pill"><%= role %></li>
-      <% end %>
-    </ul>
-  <% end %>
-
-  <div class="da-actions">
-    <% unless SiteSettings.demo_mode_enabled? %>
-      <% if keeper %>
-        <%= button_to "Review hard-link plan", group_action_url("storage"), params: {scope: "group"},
-          class: "da-button da-primary", form: {data: {inline_form: true, scroll_to_result: true}} %>
-      <% else %>
-        <%= button_to "Choose keeper and review links", group_action_url("decision", left: copy.public_id),
-          params: {decision: "prefer", preferred: copy.public_id, fingerprint: @snapshot.fingerprint, preview_links: "1"},
-          class: "da-button da-primary", aria: {label: "Choose keeper and review links, #{copy.indexed_path}"},
-          form: {data: {inline_form: true, scroll_to_result: true}} %>
-      <% end %>
+  <div class="da-copy-main">
+    <p class="da-copy-title">
+      <% if keeper %><span class="da-copy-side">Keeper</span><% end %>
+      <%= link_to file.model.name, core_routes.model_path(file.model) %>
+    </p>
+    <p class="da-path"><%= file.model.library.name %> / <%= copy.indexed_path.delete_suffix(File.basename(copy.indexed_path)) %><strong><%= File.basename(copy.indexed_path) %></strong></p>
+    <p class="da-copy-facts">
+      <span><%= t("manydupes.comparison.other_files", count: [@model_file_counts.fetch(copy.model_id, 1) - 1, 0].max) %></span>
+      <span data-copy-warning-status><%= t("manydupes.comparison.warning.#{warning_state || "none"}") %></span>
+    </p>
+    <% collections = @collections_by_model.fetch(file.model_id, []) %>
+    <% roles = roles_for(copy, file) %>
+    <% if collections.any? %>
+      <ul class="da-badges" aria-label="Collections">
+        <% collections.each do |collection| %>
+          <li class="da-pill"><%= link_to collection.name, core_routes.collection_path(collection) %></li>
+        <% end %>
+      </ul>
     <% end %>
-    <%= link_to "Open file", native_file_url(file), class: "da-button" %>
-    <% if copy.size <= DuplicateAdjudicator::Verification::LIMIT %>
-      <%= button_to "Verify checksum", verify_url, params: {copy: file.public_id}, class: "da-button", form: {data: {inline_form: true}} %>
-    <% else %>
-      <small class="da-muted">Verification limit is 64 MiB.</small>
-    <% end %>
-    <% if @preferred_copy && !keeper && (copy.id != @right.id || @left.id != @preferred_copy.id) %>
-      <%= link_to "Compare with keeper", group_url(@digest, copies: @page, left: @preferred_copy.public_id, right: copy.public_id),
-        class: "da-button da-quiet", data: {inline_link: true, scroll_to_pair: true} %>
-    <% end %>
-    <% if @can_make_independent && copy.id == @right.id %>
-      <%= button_to "Review independent copy", group_action_url("independent"),
-        class: "da-button", form: {data: {inline_form: true, scroll_to_result: true}} %>
+    <% if roles.any? %>
+      <ul class="da-badges" aria-label="File roles">
+        <% roles.each do |role| %>
+          <li class="da-pill"><%= role %></li>
+        <% end %>
+      </ul>
     <% end %>
   </div>
 
-  <div class="da-actions da-copy-review">
-    <% statuses = {
-      "acknowledged" => "Manyfold warning acknowledged",
-      "open" => "Manyfold warning open",
-      "in_progress" => "Manyfold warning in progress"
-    } %>
-    <p class="da-muted" data-copy-warning-status><%= statuses.fetch(warning_state, "No Manyfold warning") %></p>
-    <% unless SiteSettings.demo_mode_enabled? || warning_state == "in_progress" %>
-      <% [["acknowledge", "Acknowledge copy", warning_state == "acknowledged"],
-           ["reopen", "Reopen copy", warning_state != "acknowledged"]].each do |action, label, hide| %>
-        <%= button_to label, group_action_url("warnings"),
-          params: {warning_action: action, fingerprint: @snapshot.fingerprint, copy: copy.public_id},
-          class: "da-button", form: {data: {inline_form: true, copy_warning_action: action}, hidden: hide} %>
+  <div class="da-actions da-copy-actions">
+    <% unless SiteSettings.demo_mode_enabled? %>
+      <% if keeper %>
+        <%= button_to t("manydupes.comparison.review_plan"), group_action_url("storage"),
+          class: "da-button da-primary", form: {data: {inline_form: true, scroll_to_result: true}} %>
+      <% else %>
+        <%= button_to t("manydupes.comparison.choose_keeper"), group_action_url("decision", left: copy.public_id),
+          params: {decision: "prefer", preferred: copy.public_id, fingerprint: @snapshot.fingerprint, preview_links: "1"},
+          class: "da-button", aria: {label: t("manydupes.comparison.choose_keeper_for", path: copy.indexed_path)},
+          form: {data: {inline_form: true, scroll_to_result: true}} %>
       <% end %>
     <% end %>
+    <details class="da-menu" data-menu>
+      <summary class="da-button" aria-label="<%= t("manydupes.more_for", path: copy.indexed_path) %>"><%= t("manydupes.more") %></summary>
+      <div class="da-menu-items">
+        <%= link_to "Open file", native_file_url(file), class: "da-button" %>
+        <% if copy.size <= DuplicateAdjudicator::Verification::LIMIT %>
+          <%= button_to "Verify checksum", verify_url, params: {copy: file.public_id}, class: "da-button", form: {data: {inline_form: true}} %>
+        <% else %>
+          <small class="da-muted">Verification limit is 64 MiB.</small>
+        <% end %>
+        <% unless SiteSettings.demo_mode_enabled? || warning_state == "in_progress" %>
+          <% [["acknowledge", "Acknowledge copy", warning_state == "acknowledged"],
+               ["reopen", "Reopen copy", warning_state != "acknowledged"]].each do |action, label, hide| %>
+            <%= button_to label, group_action_url("warnings"),
+              params: {warning_action: action, fingerprint: @snapshot.fingerprint, copy: copy.public_id},
+              class: "da-button", form: {data: {inline_form: true, copy_warning_action: action}, hidden: hide} %>
+          <% end %>
+        <% end %>
+      </div>
+    </details>
   </div>
 
   <% if @warning_copy == copy.public_id && (@copy_review_error || @warning_feedback) %>
@@ -106,4 +77,4 @@
     } %>
     <p class="da-note" role="status" tabindex="-1" data-action-result><%= messages.fetch(@verification.fetch(:result)) %></p>
   <% end %>
-</article>
+</li>

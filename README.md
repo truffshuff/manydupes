@@ -1,6 +1,6 @@
 # ManyDupes
 
-ManyDupes is a standalone plugin for Manyfold administrators. It compares files that share an indexed SHA-512 checksum, including files with different names or extensions. It targets Manyfold 0.154.4 and subsequent 0.154.x patches. It uses your existing administrator session and needs no additional gems, services, or database migrations.
+ManyDupes is a standalone plugin for Manyfold administrators. It compares files that share an indexed SHA-512 checksum, including files with different names or extensions. It targets Manyfold 0.154.4 through 0.156.x. It uses your existing administrator session and needs no additional gems, services, or database migrations.
 
 ## Install or upgrade
 
@@ -22,14 +22,16 @@ If `/duplicate_adjudicator/` returns a 404 after an update, the plugin is no lon
 
 ## Review a group
 
-- Choose a library and use the **Folder** dropdown to include that folder and its subfolders. The dropdown lists top-level folders. Choosing a library, folder, or sort order updates the queue right away. Once a folder is selected, the dropdown also lists the folders directly inside it, so you can narrow the queue one level at a time. The text search still matches filenames, folder paths, and model names. A matching copy brings the whole checksum group into view, including copies in other folders and libraries. Page link plans include those copies too.
-- Click **Open for review** to expand the group. Every copy on the current page has a card with its preview, path, size, roles, and visible collection memberships. Click **Choose keeper and review links** on the copy you want to keep. The keeper stays visible as you page through larger groups. A shared-path badge identifies duplicate records that reference the same indexed path within one library.
-- Use **Verify checksum** to hash the stored attachment, up to 64 MiB per copy. Use the file and model links to inspect each copy in Manyfold.
+- Choose a library and use the **Folder** dropdown to include that folder and its subfolders. The dropdown lists top-level folders. Choosing a library, folder, file type, or sort order updates the queue right away. **File type** separates 3D models, images, documents, archives, and other files. Once a folder is selected, the dropdown also lists the folders directly inside it, so you can narrow the queue one level at a time. The text search still matches filenames, folder paths, and model names. A matching copy brings the whole checksum group into view, including copies in other folders and libraries. Page link plans include those copies too.
+- Click **Open for review** to expand the group. The copies are identical, so they share one preview. Each copy is listed with its model, path, roles, and visible collection memberships. Click **Choose as keeper** on the copy you want to keep. The keeper stays at the top as you page through larger groups. A shared-path badge identifies duplicate records that reference the same indexed path within one library.
+- Open a copy’s **More** menu to open the file in Manyfold or to use **Verify checksum**, which hashes the stored attachment, up to 64 MiB per copy.
 - **Needs review** hides groups you finish and brings later groups forward to fill the page. Groups with an active Manyfold duplicate warning stay visible until that warning is acknowledged or clears. The queue checks which copies already share storage after it displays the first page. Linking part of a group leaves its remaining independent copies eligible for review. Use **All groups** to revisit completed groups.
-- Choose **Mark reviewed** or **Keep all copies** to hide a group when you collapse it. **Review later** keeps it in the queue. A change to the indexed group resets saved decisions and acknowledgments for copies without a native warning.
-- Use **Acknowledge copy** on an individual card. The progress count at the top covers every indexed copy, regardless of extension. Acknowledging an existing warning updates Manyfold’s **Problems** screen. Copies without a native warning are acknowledged in your plugin review history. Warnings in progress remain visible while Manyfold processes them. To acknowledge all open native warnings in a group, use **Acknowledge Manyfold warnings** below the comparison. Use **Reopen copy** on a card to reverse an acknowledgment. The **Manyfold duplicate warnings** shortcut opens the native list of active duplicate warnings, including warnings without a matching checksum group in this queue.
+- Choose **Keep all copies** to finish a group without changing its files. This acknowledges its open Manyfold warnings and moves to the next group. **Review later** keeps it in the queue. **More → Mark reviewed** records a decision and leaves Manyfold’s warnings open, so a group with open warnings stays in the queue. Adding, removing, moving, or renaming a copy’s file resets saved decisions and acknowledgments for copies without a native warning. Renaming a model does not, unless Manyfold also moves its folder.
+- Use **More → Acknowledge copy** on an individual copy. The progress count under the preview covers every indexed copy, regardless of extension. Acknowledging an existing warning updates Manyfold’s **Problems** screen. Copies without a native warning are acknowledged in your plugin review history. Warnings in progress remain visible while Manyfold processes them. To acknowledge all open native warnings in a group, use **More → Acknowledge Manyfold warnings** below the copies. Use **Reopen copy** in a copy’s menu to reverse an acknowledgment. The **Manyfold duplicate warnings** shortcut opens the native list of active duplicate warnings, including warnings without a matching checksum group in this queue.
 
-**Largest estimated savings** sorts by the total indexed size of each group after subtracting its largest copy. This estimate uses indexed sizes and can include copies that already share storage. Use **Review hard-link plan** for filesystem eligibility and an estimate for the selected targets.
+The header estimates how many groups are left with the current filters, how much duplicate data they hold, and how much space purging can release. These figures use indexed sizes and leave out most finished groups.
+
+The queue starts with the **Largest estimated savings**, which is the total indexed size of a group after subtracting its largest copy. This estimate uses indexed sizes and can include copies that already share storage. Use **Review hard-link plan** for filesystem eligibility and an estimate for the selected targets.
 
 ### Save reviews across browsers
 
@@ -43,18 +45,18 @@ A hard link keeps both Manyfold paths, filenames, and collection entries while s
 
 The default restore folder is `/mnt/3DPrints/duplicates`, as seen by the running Manyfold service, including inside its container or LXC. The plugin creates it on the first confirmed link. To use another location, set `DUPLICATE_ADJUDICATOR_BACKUP_ROOT` to its absolute path and restart Manyfold. Keep the folder outside every configured library, with an existing parent on the same mount as the files.
 
-1. Click **Choose keeper and review links** on the copy you want to keep. If you already selected a keeper, use **Review hard-link plan** on its card. Either action opens a plan for the entire checksum group, including copies on other pages.
-2. Eligible copies start checked. Uncheck any you want to keep independent, then choose **Link selected copies and keep backups**. The plugin verifies the keeper and each target, retains each original under `<restore folder>/<batch>/files/<path relative to mount>`, and atomically replaces each selected path with a hard link. Each file keeps its original Manyfold path and name.
+1. Click **Choose as keeper** on the copy you want to keep. If you already selected a keeper, use **Review hard-link plan** beside it. Either action opens a plan for the entire checksum group, including copies on other pages.
+2. Eligible copies start checked. Uncheck any you want to keep independent, then choose **Link selected copies and keep backups**. The plugin verifies the keeper and each target, retains each original under `<restore folder>/<batch>/files/<path relative to mount>`, and atomically replaces each selected path with a hard link. Each file keeps its original Manyfold path and name. Large groups are linked over several requests, so keep the page open until the results appear.
 3. Read the results. Already-shared files, newly linked files, failures, and links whose backups need attention are reported separately. Each retained original has a link to its record.
-4. Open **Restore backups** to restore or purge an original. The plugin verifies the current path and contents before acting. If the file has moved or changed, it retains the saved original for manual recovery.
+4. Open **Restore backups** to restore or purge an original. To purge several, select them, or filter by age and select every match, then use **Purge selected**. Purging permanently deletes the saved originals. The plugin verifies the current path and contents before acting. If the file has moved or changed, it retains the saved original for manual recovery.
 
-The plan’s **Acknowledge keeper and linked copies** option starts checked. It updates native Manyfold duplicate warnings for those files and saves acknowledgments in ManyDupes for copies without a warning. Use the cards to acknowledge copies you choose to keep independent. Restoring an original reopens the warnings recorded by its link and any saved acknowledgment for the restored copy in your account.
+The plan’s **Acknowledge keeper and linked copies** option starts checked. It updates native Manyfold duplicate warnings for those files and saves acknowledgments in ManyDupes for copies without a warning. Use a copy’s **More** menu to acknowledge copies you choose to keep independent. Restoring an original reopens the warnings recorded by its link and any saved acknowledgment for the restored copy in your account.
 
 Retained originals still occupy disk space. **Restore backups** estimates the space that purging can reclaim using the allocated blocks of originals that are only linked from the backup directory. Treat that total as an upper bound. Snapshots and shared blocks can reduce actual savings.
 
 ### Link multiple groups on a page
 
-Use **Bulk actions for this page** above the queue. Choose a keeper rule and select **Review page link plan**. **Left copy** and **Right copy** use the pair that opens by default for each group. **Shortest path** uses the full library-relative filename. **Fewest folders** prefers shallower paths, and **Alphabetical path** sorts the full library-relative filename. Ties use index order.
+Use **Bulk actions for this page** above the queue. Choose a keeper rule and select **Review page link plan**. **First listed copy** uses the group’s saved keeper, or its first copy if there is none. **Second listed copy** uses the one after it. **Shortest path** uses the full library-relative filename. **Fewest folders** prefers shallower paths, and **Alphabetical path** sorts the full library-relative filename. Ties use index order.
 
 The plan checks the groups currently shown, including their copies in other libraries. Eligible targets start checked. Expand a group to inspect or uncheck individual targets. The selected group count updates to match the group count used when you choose **Link checked copies and keep backups**. Results are listed for each copy. The next plan uses the groups currently on the page, including any that have moved forward.
 
@@ -64,7 +66,7 @@ Choose **Keep all copies** in the keeper rule dropdown, then select **Keep all c
 
 ### Make a linked copy independent
 
-In a hard-link plan or its results, find the linked copy you want to separate and select **Review independent copy**. On confirmation, the plugin uses the current right-hand bytes to create an independent file at the same path and preserves its ownership, mode, and modification time. This requires enough free space for a separate file and works after the original backup has been purged.
+In a hard-link plan or its results, find the linked copy you want to separate and select **Review independent copy**. On confirmation, the plugin uses the copy’s current bytes to create an independent file at the same path and preserves its ownership, mode, and modification time. This requires enough free space for a separate file and works after the original backup has been purged.
 
 ## Verify or remove the plugin
 
@@ -76,17 +78,18 @@ To remove the plugin, delete its installed folder and restart Manyfold. Restore 
 
 ## Development checks
 
-GitHub Actions runs the checks on Ruby 3.4. With Ruby and Node.js installed, run:
+GitHub Actions runs the checks on Ruby 3.4. With Ruby, Bundler, Node.js, and Chrome installed, run:
 
 ```sh
-gem install standard:1.57.0 erb_lint:0.9.0 minitest:6.1.0 --no-document
-standardrb
-erb_lint --lint-all
-ruby test/storage_operations_test.rb
-ruby test/review_store_test.rb
-ruby test/package_test.rb
+bundle install
+bundle exec standardrb
+bundle exec erb_lint --lint-all
+for test in test/*_test.rb; do bundle exec ruby "$test"; done
 node --check lib/duplicate_adjudicator/review.js
+node --check lib/duplicate_adjudicator/backups.js
 ```
+
+`test/controller_test.rb` and `test/browser_test.rb` run the plugin inside a small Rails app that stands in for Manyfold, defined in `test/support/manyfold_app.rb`. The browser tests need Chrome or Chromium. Neither replaces a check on a real Manyfold installation before a release.
 
 Build the release ZIP from a commit, then check it before publishing or uploading it:
 
