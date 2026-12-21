@@ -1,0 +1,34 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Check that Manyfold's plugin uploader will install a release ZIP where its plugin loader looks.
+# Manyfold strips shared parent folders by reading the ZIP's folder entries. Without those entries,
+# the plugin is unpacked one level too deep and Manyfold skips it without an error.
+
+require "open3"
+
+PLUGIN = "duplicate_adjudicator"
+
+path = ARGV.first
+abort "Usage: bin/check-package path/to/#{PLUGIN}.zip" unless ARGV.size == 1
+abort "#{path}: name the file #{PLUGIN}.zip so upgrades replace the installed plugin." unless File.basename(path) == "#{PLUGIN}.zip"
+
+listing, error, status = Open3.capture3("unzip", "-Z1", path)
+abort "#{path}: could not read the ZIP. #{error}" unless status.success?
+
+folders, files = listing.split("\n").partition { |entry| entry.end_with?("/") }
+abort "#{path}: the ZIP has no folder entries. Build it with git archive as described in the README." if folders.empty?
+
+# Match ArchiveHelpers#count_common_path_components in Manyfold.
+strip = 0
+if files.all? { |file| file.include?("/") }
+  first, *others = folders.map { |folder| folder.split("/") }
+  strip = first.zip(*others).count { |parts| parts.uniq.one? }
+end
+
+installed = files.map { |file| file.split("/").drop(strip).join("/") }
+unless installed.include?("#{PLUGIN}.gemspec")
+  abort "#{path}: Manyfold would not find #{PLUGIN}.gemspec at the top of the installed plugin folder."
+end
+
+puts "#{path}: Manyfold will find the plugin (#{files.size} files, #{folders.size} folders)."

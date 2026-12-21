@@ -3,6 +3,8 @@
 ## 0.13.0
 
 - Filter the review queue with a folder dropdown scoped to the selected library. A folder selection includes its subfolders.
+- Show the ManyDupes page title in the browser tab on Manyfold 0.156 and later.
+- Check that release ZIPs contain the folder entries Manyfold needs to install the plugin.
 
 ## 0.12.0
 

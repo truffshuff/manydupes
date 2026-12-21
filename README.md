@@ -10,6 +10,16 @@ ManyDupes is a standalone plugin for Manyfold administrators. It compares files 
 
 For a manual install, extract the ZIP into your configured plugin directory. The resulting layout is `<plugins>/duplicate_adjudicator/duplicate_adjudicator.gemspec`. Use a persistent, writable plugin directory. The defaults are `/usr/src/app/plugins` for standard Docker images and `/config/plugins` for Solo. Use your configured `PLUGINS_PATH` if you set one. [Manyfold plugin installation guide](https://manyfold.app/sysadmin/plugins)
 
+### Before you update Manyfold
+
+Some update methods replace the whole Manyfold application folder, including its default `plugins` folder. The Proxmox community-scripts updater does this. It removes every installed plugin and, in the default location, your saved ManyDupes reviews. Retained originals in the restore folder are stored separately.
+
+- Copy the `plugins` folder somewhere outside the application folder before updating, including the hidden `.duplicate-adjudicator-reviews` folder. After the update, copy it back, make sure the Manyfold user owns it, and restart Manyfold.
+- To keep reviews out of the application folder permanently, set `DUPLICATE_ADJUDICATOR_REVIEW_ROOT` as described in [Save reviews across browsers](#save-reviews-across-browsers). Move any existing reviews there first.
+- If you have already updated a community-scripts installation, look for `/opt/manyfold_<version>_backup.tar.gz`. The updater saves the previous application folder there, including `app/plugins`.
+
+If `/duplicate_adjudicator/` returns a 404 after an update, the plugin is no longer installed.
+
 ## Review a group
 
 - Choose a library and use the **Folder** dropdown to include that folder and its subfolders. The text search still matches filenames, folder paths, and model names. A matching copy brings the whole checksum group into view, including copies in other libraries.
@@ -74,7 +84,17 @@ standardrb
 erb_lint --lint-all
 ruby test/storage_operations_test.rb
 ruby test/review_store_test.rb
+ruby test/package_test.rb
 node --check lib/duplicate_adjudicator/review.js
 ```
+
+Build the release ZIP from a commit, then check it before publishing or uploading it:
+
+```sh
+git archive --format=zip --prefix=duplicate_adjudicator/ -o /tmp/duplicate_adjudicator.zip HEAD
+bin/check-package /tmp/duplicate_adjudicator.zip
+```
+
+Manyfold needs the folder entries that `git archive` includes. A ZIP without them uploads with no error, but the plugin does not load.
 
 Put new interface text in `config/locales` and access it with Rails I18n. ManyDupes uses Manyfold’s navbar, authentication, and authorization. Its bulk comparison and warnings rely on Manyfold’s indexed files and problem records, so verify them against the target Manyfold version before widening the compatibility constraint. [Manyfold plugin development guide](https://manyfold.app/technology/plugins/plugin_basics.html)

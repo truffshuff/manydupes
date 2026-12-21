@@ -27,4 +27,9 @@ jobs:
         run: |
           ruby test/storage_operations_test.rb
           ruby test/review_store_test.rb
+          ruby test/package_test.rb
           node --check lib/duplicate_adjudicator/review.js
+      - name: Build and check the release package
+        run: |
+          git archive --format=zip --prefix=duplicate_adjudicator/ -o "$RUNNER_TEMP/duplicate_adjudicator.zip" HEAD
+          bin/check-package "$RUNNER_TEMP/duplicate_adjudicator.zip"
