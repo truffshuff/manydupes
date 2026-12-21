@@ -329,6 +329,36 @@ class StorageOperationsTest < Minitest::Test
     assert_equal original_inode, @right_path.stat.ino
   end
 
+  def test_lists_records_from_the_index_and_keeps_it_current
+    id = apply
+    index = @root.join(".manydupes-index.json")
+    assert_equal [id], JSON.parse(index.read)["batches"].keys
+    @store.finish(id, @right, :purge)
+    assert_equal "purged", @store.batches.first["state"]
+    assert_equal "purged", JSON.parse(index.read)["batches"][id]["state"]
+
+    # Records written before the index existed are read once and added.
+    index.delete
+    assert_equal [id], @store.batches.map { |batch| batch["id"] }
+    assert_equal [id], JSON.parse(index.read)["batches"].keys
+
+    # A damaged index is ignored and replaced.
+    index.write("{")
+    assert_equal [id], @store.batches.map { |batch| batch["id"] }
+    assert_equal [id], JSON.parse(index.read)["batches"].keys
+
+    FileUtils.rm_rf(@root.join(id))
+    assert_empty @store.batches
+    assert_empty JSON.parse(index.read)["batches"]
+  end
+
+  def test_pending_bytes_add_the_space_recorded_for_waiting_originals
+    id = apply
+    assert_equal saved_original(id).stat.blocks * 512, @store.pending_bytes(@store.batches)
+    @store.finish(id, @right, :purge)
+    assert_equal 0, @store.pending_bytes(@store.batches)
+  end
+
   private
 
   def apply(plan = @store.plan(@left, @right))

@@ -5,7 +5,7 @@
     <div class="da-brand">
       <h1><%= t("manydupes.backups.title") %></h1>
       <% if @pending_bytes&.positive? %>
-        <p><strong><%= t("manydupes.summary.purge", size: number_to_human_size(@pending_bytes)) %></strong>, estimated from allocated space.</p>
+        <p><strong><%= t("manydupes.summary.purge", size: number_to_human_size(@pending_bytes)) %></strong>. <%= t("manydupes.backups.estimate") %></p>
       <% end %>
     </div>
     <%= link_to t("manydupes.queue_link"), queue_url, class: "da-button da-header-action" %>
@@ -56,7 +56,7 @@
       <% state = @backup_states.fetch(id) %>
       <section class="da-panel da-section da-backup" id="backup-<%= id %>">
         <h2 class="da-check">
-          <% if @backup_view == "pending" && !SiteSettings.demo_mode_enabled? %>
+          <% if @backup_view == "pending" && %w[linked detached].include?(state) && !SiteSettings.demo_mode_enabled? %>
             <input type="checkbox" value="<%= id %>" data-purge-choice hidden aria-label="<%= t("manydupes.backups.select", path: batch.fetch("target")) %>">
           <% end %>
           <span><%= batch.fetch("target") %></span>

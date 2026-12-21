@@ -53,6 +53,7 @@ en:
       progress: Linked %{done} of %{total} copies so far.
     backups:
       title: Saved originals
+      estimate: Up to this much, based on the space each file used when it was linked.
       review_purge: Review and purge saved originals
       views: Saved original status
       pending: Waiting to be purged

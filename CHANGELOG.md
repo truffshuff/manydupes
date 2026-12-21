@@ -1,5 +1,11 @@
 # ManyDupes release history
 
+## 0.15.1
+
+- **Saved originals** loads quickly again with thousands of saved originals. It used to check every record's files on disk each time it opened, which could time out on network storage. Now it reads a list of records kept in the restore folder and checks only the records on the page. The purge total in the queue header uses the same list.
+- Tabs sort records by their last recorded state. A record whose files changed outside ManyDupes shows what needs review when you view it, and purging still checks every file first.
+- The total waiting to be purged now uses the space each original used when it was linked. It is still an upper bound.
+
 ## 0.15.0
 
 - Open the purge page from **Review and purge** in the queue header, and from the results after you link copies.

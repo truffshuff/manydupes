@@ -256,6 +256,28 @@ class ControllerTest < ActionDispatch::IntegrationTest
     assert_select ".da-backup", 0
   end
 
+  def test_backups_check_only_the_records_on_the_page
+    ids = link_all(duplicate(*("a".."e").map { |name| "#{name}/1.stl" }))
+    checked = []
+    spy = Module.new { define_method(:state) { |batch| checked << batch["id"] and super(batch) } }
+    DuplicateAdjudicator::StorageOperations.prepend(spy)
+    with_constant(Reviews, :BACKUPS_PER_PAGE, 2) { get "#{ROOT}/backups" }
+    assert_equal 2, checked.uniq.size
+    assert_equal ids.sort, JSON.parse(css_select("[data-purge-form]").first["data-purge-choices"]).map(&:first).sort
+    checked.clear
+    get "#{ROOT}/summary"
+    assert_empty checked
+
+    # A record changed outside ManyDupes stays in its tab and says what needs review.
+    batch = DuplicateAdjudicator::StorageOperations.new([@library]).read(ids.first)
+    target = SANDBOX.join(batch.fetch("target"))
+    target.delete
+    target.write("replaced")
+    get "#{ROOT}/backups", params: {record: ids.first}
+    assert_select "#backup-#{ids.first}", text: /need manual review/
+    assert_select "#backup-#{ids.first} [data-purge-choice]", 0
+  end
+
   def test_purges_as_json_and_reports_a_changed_file
     files = duplicate("a/1.stl", "b/1.stl", "c/1.stl")
     ids = link_all(files)

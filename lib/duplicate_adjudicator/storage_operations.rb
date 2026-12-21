@@ -20,6 +20,8 @@ module DuplicateAdjudicator
 
     DEFAULT_ROOT = "/mnt/3DPrints/duplicates"
     ID = /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/
+    # A copy of every restore record, so listing them does not open each record on a slow mount.
+    INDEX = ".manydupes-index.json"
     READ_FILE = File::RDONLY | File::NOFOLLOW | File::NONBLOCK
 
     Plan = Struct.new(:pair, :source, :target, :fingerprint, :batch_fingerprint)
@@ -172,21 +174,25 @@ module DuplicateAdjudicator
       raise Error, "The copy operation could not finish. Check the current file and Saved originals before retrying."
     end
 
+    # Restore records, newest first, as last written. Use state for what is on disk now.
     def batches
       return [] unless @root.exist?
 
       safe_directory(@root)
-      @root.children.select { |path| ID.match?(path.basename.to_s) }.filter_map do |path|
-        read(path.basename.to_s)
-      rescue Error
-        nil
-      end.sort_by { |batch| [batch["created_at"], batch["id"]] }.reverse
+      ids = Dir.children(@root).select { |name| ID.match?(name) }
+      indexed = read_index
+      found = ids.to_h { |id| [id, indexed[id] || listed_batch(id)] }.compact
+      added = found.except(*indexed.keys)
+      removed = indexed.keys - ids
+      remember(added, removed) if added.any? || removed.any?
+      found.values.sort_by { |batch| [batch["created_at"], batch["id"]] }.reverse
     rescue SystemCallError
       raise Error, "Manyfold could not list the restore folder."
     end
 
+    # Space recorded when each waiting original was linked. Purging can release up to this much.
     def pending_bytes(batches)
-      batches.sum { |batch| reclaimable_bytes(batch) }
+      batches.sum { |batch| %w[linked detached].include?(batch["state"]) ? batch["allocation_bytes"].to_i : 0 }
     end
 
     # Allocated space that purging this saved original can release.
@@ -209,18 +215,9 @@ module DuplicateAdjudicator
 
       safe_directory(@root)
       safe_directory(directory)
-      manifest = directory.join("manifest.json")
-      content = File.open(manifest, READ_FILE) { |file| file.read(65_537) }
-      batch = JSON.parse(content)
-      unless batch.is_a?(Hash) && batch["id"] == id && batch["created_at"].is_a?(String) &&
-          batch["digest"].is_a?(String) && Index::SHA512.match?(batch["digest"]) &&
-          valid_relative?(batch["target"]) && valid_relative?(batch["source"]) &&
-          batch["target_file"].is_a?(String) && valid_inode?(batch["keeper_inode"]) &&
-          valid_inode?(batch["original_inode"]) && batch["warnings"].is_a?(Array) &&
-          batch["warnings"].all? { |warning| warning.is_a?(Integer) } &&
-          %w[pending linked detached restored purged].include?(batch["state"])
-        raise Error, "This restore record is invalid."
-      end
+      batch = read_manifest(directory)
+      raise Error, "This restore record is invalid." unless valid_batch?(batch, id)
+
       batch
     rescue Errno::ENOENT
       nil
@@ -293,6 +290,77 @@ module DuplicateAdjudicator
     end
 
     private
+
+    def read_manifest(directory)
+      JSON.parse(File.open(directory.join("manifest.json"), READ_FILE) { |file| file.read(65_537) })
+    end
+
+    def valid_batch?(batch, id)
+      batch.is_a?(Hash) && batch["id"] == id && batch["created_at"].is_a?(String) &&
+        batch["digest"].is_a?(String) && Index::SHA512.match?(batch["digest"]) &&
+        valid_relative?(batch["target"]) && valid_relative?(batch["source"]) &&
+        batch["target_file"].is_a?(String) && valid_inode?(batch["keeper_inode"]) &&
+        valid_inode?(batch["original_inode"]) && batch["warnings"].is_a?(Array) &&
+        batch["warnings"].all? { |warning| warning.is_a?(Integer) } &&
+        %w[pending linked detached restored purged].include?(batch["state"]) &&
+        (batch["allocation_bytes"].nil? || batch["allocation_bytes"].is_a?(Integer))
+    end
+
+    # A record missing from the index. The caller has already checked the restore folder.
+    def listed_batch(id)
+      directory = @root.join(id)
+      return unless directory.lstat.directory?
+
+      batch = read_manifest(directory)
+      batch if valid_batch?(batch, id)
+    rescue SystemCallError, JSON::ParserError, TypeError
+      nil
+    end
+
+    # Unreadable or invalid entries are left out, so batches reads those records again.
+    def read_index
+      index = JSON.parse(File.open(@root.join(INDEX), READ_FILE, &:read))
+      return {} unless index.is_a?(Hash) && index["version"] == 1 && index["batches"].is_a?(Hash)
+
+      index["batches"].select { |id, batch| ID.match?(id) && valid_batch?(batch, id) }
+    rescue SystemCallError, JSON::ParserError, TypeError
+      {}
+    end
+
+    # Add records found on disk. A record written meanwhile keeps its newer entry.
+    def remember(added, removed)
+      with_lock(create: false) do
+        removed = removed.reject { |id| @root.join(id).exist? }
+        index = read_index
+        added.each { |id, batch| index[id] ||= batch }
+        write_index(index.except(*removed))
+      end
+    rescue Error, SystemCallError
+      # Another operation holds the lock. A later listing adds these records.
+      nil
+    end
+
+    # Callers hold the lock.
+    def write_index(entries)
+      temporary = @root.join(".index-#{SecureRandom.uuid}")
+      File.open(temporary, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |file|
+        file.write(JSON.generate({"version" => 1, "batches" => entries}))
+      end
+      File.rename(temporary, @root.join(INDEX))
+    ensure
+      File.unlink(temporary) if temporary&.exist?
+    end
+
+    def index_manifest(batch)
+      write_index(read_index.merge(batch.fetch("id") => batch))
+    rescue SystemCallError
+      # Without the index, the next listing reads every record again.
+      begin
+        File.unlink(@root.join(INDEX))
+      rescue SystemCallError
+        nil
+      end
+    end
 
     def write_independent_copy(plan, digest)
       stage = plan.target.dirname.join(".duplicate-adjudicator-#{SecureRandom.uuid}")
@@ -462,6 +530,7 @@ module DuplicateAdjudicator
       end
       File.rename(temporary, directory.join("manifest.json"))
       sync_directory(directory)
+      index_manifest(batch)
     ensure
       File.unlink(temporary) if temporary&.exist?
     end

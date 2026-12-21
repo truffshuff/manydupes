@@ -7,9 +7,10 @@ module DuplicateAdjudicator
     SCAN_ROWS = 480
     SCAN_SLICE = 48
     BACKUPS_PER_PAGE = 50
+    # Views group records by their saved state. Only the records shown are checked on disk.
     BACKUP_VIEWS = {
       "pending" => %w[linked detached],
-      "attention" => %w[original_in_place attention],
+      "attention" => %w[pending],
       "finished" => %w[restored purged]
     }.freeze
     BACKUP_AGES = [7, 30, 90].freeze
@@ -844,15 +845,15 @@ module DuplicateAdjudicator
       @restore_root = storage_operations.root
       batches = storage_operations.batches
       @pending_bytes = storage_operations.pending_bytes(batches)
-      @backup_states = batches.to_h { |batch| [batch.fetch("id"), storage_operations.state(batch)] }
       views = BACKUP_VIEWS.flat_map { |view, states| states.map { |state| [state, view] } }.to_h
-      by_view = batches.group_by { |batch| views.fetch(@backup_states.fetch(batch.fetch("id"))) }
+      by_view = batches.group_by { |batch| views.fetch(batch.fetch("state")) }
       by_view.each { |view, items| @backup_counts[view] = items.size }
 
       # A link to one record opens the view and page that contain it.
-      record = params[:record] if params[:record].is_a?(String) && @backup_states.key?(params[:record])
+      saved = batches.index_by { |batch| batch.fetch("id") }
+      record = params[:record] if params[:record].is_a?(String) && saved.key?(params[:record])
       if record
-        @backup_view = views.fetch(@backup_states.fetch(record))
+        @backup_view = views.fetch(saved.fetch(record).fetch("state"))
         @backup_age = nil
       end
       matching = by_view.fetch(@backup_view, [])
@@ -865,7 +866,8 @@ module DuplicateAdjudicator
       page = record ? matching.index { |batch| batch["id"] == record } / BACKUPS_PER_PAGE + 1 : params[:page].to_s.to_i
       @backup_page = page.clamp(1, @backup_pages)
       @batches = matching.slice((@backup_page - 1) * BACKUPS_PER_PAGE, BACKUPS_PER_PAGE) || []
-      @purge_choices = (@backup_view == "pending") ? matching.map { |batch| [batch.fetch("id"), reclaimable_bytes(batch)] } : []
+      @backup_states = @batches.to_h { |batch| [batch.fetch("id"), storage_operations.state(batch)] }
+      @purge_choices = (@backup_view == "pending") ? matching.map { |batch| [batch.fetch("id"), batch["allocation_bytes"].to_i] } : []
     rescue StorageOperations::Error => error
       @backup_error = error.message
     end
