@@ -293,6 +293,18 @@ class ControllerTest < ActionDispatch::IntegrationTest
     assert SANDBOX.join("duplicates", ids.last).exist?
   end
 
+  def test_a_finished_link_moves_to_waiting_once_shown
+    id = link_all(duplicate("a/1.stl", "b/1.stl")).first
+    manifest = SANDBOX.join("duplicates", id, "manifest.json")
+    manifest.write(JSON.generate(JSON.parse(manifest.read).merge("state" => "pending")))
+    SANDBOX.join("duplicates", ".manydupes-index.json").delete
+    get "#{ROOT}/backups", params: {view: "attention"}
+    assert_select "#backup-#{id}", text: /Linked/
+    get "#{ROOT}/backups"
+    assert_select "[aria-current=page]", "Waiting to be purged (1)"
+    assert_select "#backup-#{id} [data-purge-choice]", 1
+  end
+
   def test_purges_as_json_and_reports_a_changed_file
     files = duplicate("a/1.stl", "b/1.stl", "c/1.stl")
     ids = link_all(files)

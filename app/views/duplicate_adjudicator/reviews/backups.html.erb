@@ -57,7 +57,8 @@
       <% state = @backup_states.fetch(id) %>
       <section class="da-panel da-section da-backup" id="backup-<%= id %>">
         <h2 class="da-check">
-          <% selectable = (@bulk_action == "purge") ? %w[linked detached].include?(state) : state == "no_backup" %>
+          <% clearable = %w[no_backup not_replaced].include?(state) %>
+          <% selectable = (@bulk_action == "purge") ? %w[linked detached].include?(state) : clearable %>
           <% if @bulk_action && selectable && !SiteSettings.demo_mode_enabled? %>
             <input type="checkbox" value="<%= id %>" data-purge-choice hidden aria-label="<%= t("manydupes.backups.select", path: batch.fetch("target")) %>">
           <% end %>
@@ -67,8 +68,8 @@
           <time datetime="<%= batch.fetch("created_at") %>"><%= backup_time(batch) %></time> ·
           <% if %w[linked detached].include?(state) %>
             <%= state == "detached" ? "Independent copy" : "Linked" %> · <%= batch["allocation_bytes"] ? "#{number_to_human_size(batch['allocation_bytes'])} pending purge" : "Original retained" %>
-          <% elsif state == "no_backup" %>
-            <%= t("manydupes.backups.no_backup") %>
+          <% elsif clearable %>
+            <%= t("manydupes.backups.#{state}") %>
           <% elsif state == "original_in_place" %>
             The original is still at its Manyfold path. Finish recovery to clear this record’s saved copy.
           <% elsif state == "restored" %>
@@ -82,8 +83,8 @@
 
         <% unless %w[restored purged].include?(state) %>
           <details class="da-checksum">
-            <summary><%= (state == "no_backup") ? t("manydupes.backups.clear_actions") : "Saved original and actions" %></summary>
-            <% if state == "no_backup" %>
+            <summary><%= clearable ? t("manydupes.backups.clear_actions") : "Saved original and actions" %></summary>
+            <% if clearable %>
               <p>Manyfold path <code><%= @restore_root.dirname.join(batch.fetch("target")) %></code></p>
               <% unless SiteSettings.demo_mode_enabled? %>
                 <%= form_with url: backup_action_url(id, "clear"), method: :post, local: true, class: "da-storage-form" do %>

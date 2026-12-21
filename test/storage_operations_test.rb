@@ -128,7 +128,7 @@ class StorageOperationsTest < Minitest::Test
     end
   end
 
-  def test_link_failure_leaves_the_original_and_a_recoverable_backup
+  def test_link_failure_before_replacement_leaves_the_original_and_no_record
     failing_store = Class.new(DuplicateAdjudicator::StorageOperations) do
       private
 
@@ -142,13 +142,11 @@ class StorageOperationsTest < Minitest::Test
       failing_store.apply(@left, @right, digest: @digest, fingerprint: plan.fingerprint, warnings: [])
     end
     refute error.linked
+    assert_nil error.backup_id
     assert_match(/cross mount boundaries/, error.message)
     assert_equal original_inode, @right_path.stat.ino
-    batch = @store.read(error.backup_id)
-    assert_equal original_inode, saved_original(batch.fetch("id")).stat.ino
-    assert_equal "original_in_place", @store.state(batch)
-    @store.finish(batch.fetch("id"), @right, :restore)
-    assert_equal original_inode, @right_path.stat.ino
+    assert_equal 1, @right_path.stat.nlink
+    assert_empty @store.batches
   end
 
   def test_a_batch_failure_after_replacement_reports_the_link_and_recoverable_original
@@ -248,7 +246,7 @@ class StorageOperationsTest < Minitest::Test
     stage = @right_path.dirname.join(".stage")
     File.link(backup, stage)
     File.rename(stage, @right_path)
-    assert_equal "original_in_place", @store.state(@store.read(id))
+    assert_equal "not_replaced", @store.state(@store.read(id))
     @store.finish(id, @right, :restore)
     assert_equal "restored", @store.state(@store.read(id))
     assert @right_path.exist?
@@ -395,6 +393,28 @@ class StorageOperationsTest < Minitest::Test
     refute @root.join(leftover).exist?
     assert_equal [linked], @store.batches.map { |batch| batch["id"] }
     assert saved_original(linked).exist?
+  end
+
+  def test_clears_a_record_whose_copy_was_not_replaced_without_losing_the_file
+    id = apply
+    original = saved_original(id)
+    @right_path.delete
+    File.link(original, @right_path)
+    mark_pending(id)
+    assert_equal "not_replaced", @store.state(@store.read(id))
+    @store.clear(id)
+    refute @root.join(id).exist?
+    assert_equal "same bytes", @right_path.read
+    assert_equal 1, @right_path.stat.nlink
+  end
+
+  def test_settles_a_finished_link_whose_last_update_was_lost
+    id = apply
+    mark_pending(id)
+    assert_equal "linked", @store.state(@store.read(id))
+    @store.settle([@store.read(id)])
+    assert_equal "linked", @store.read(id)["state"]
+    assert_equal "linked", @store.batches.first["state"]
   end
 
   private

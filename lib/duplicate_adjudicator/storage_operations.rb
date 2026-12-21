@@ -110,17 +110,17 @@ module DuplicateAdjudicator
           assert_unchanged!(pair.target_path, pair.target, links: 1)
           File.link(pair.target_path, backup)
           backup_saved = true
+          sync_directory(backup.dirname)
+          assert_unchanged!(backup, pair.target)
+
+          replace_with_link(pair.source_path, pair.target_path, linking: pair.source, replacing: pair.target)
+          assert_unchanged!(backup, pair.target)
+          write_manifest(batch.merge("state" => "linked"))
         rescue Error, SystemCallError
-          # Nothing was saved or changed, so the record has nothing to restore.
-          discard_record(id) unless backup_saved
+          # If the copy was not replaced, the record holds nothing that is not still in the library.
+          backup_saved = false if discard_record(batch)
           raise
         end
-        sync_directory(backup.dirname)
-        assert_unchanged!(backup, pair.target)
-
-        replace_with_link(pair.source_path, pair.target_path, linking: pair.source, replacing: pair.target)
-        assert_unchanged!(backup, pair.target)
-        write_manifest(batch.merge("state" => "linked"))
         id
       end
     rescue Error, SystemCallError => error
@@ -236,8 +236,11 @@ module DuplicateAdjudicator
 
       live = identity(regular_stat(@mount.join(batch.fetch("target"))))
       saved = identity(regular_stat(backup_path(batch)))
-      # Linking stopped before the original was saved. Versions before 0.15.2 left these records behind.
-      return "no_backup" if batch["state"] == "pending" && !saved
+      # Linking stopped partway. Versions before 0.15.2 left these records behind.
+      if batch["state"] == "pending"
+        return "no_backup" unless saved
+        return "not_replaced" if live == batch["original_inode"] && saved == batch["original_inode"]
+      end
       return (batch["state"] == "detached") ? "detached" : "linked" if live == batch["keeper_inode"] && saved == batch["original_inode"]
       return "original_in_place" if live == batch["original_inode"] && saved == batch["original_inode"]
       return "restored" if live == batch["original_inode"] && !saved && %w[linked detached].include?(batch["state"])
@@ -257,7 +260,7 @@ module DuplicateAdjudicator
         state = state(batch)
         return batch if (action == :restore && state == "restored") || (action == :purge && state == "purged")
 
-        original_in_place = state == "original_in_place"
+        original_in_place = %w[original_in_place not_replaced].include?(state)
         can_finish = %w[linked detached].include?(state) || (action == :restore && original_in_place)
         unless can_finish
           raise Error, "The paths changed after the operation. The backup was left in place."
@@ -297,17 +300,30 @@ module DuplicateAdjudicator
       raise Error, "The operation could not finish. Reload Saved originals to see its current state."
     end
 
-    # Remove a record that has no saved original. Leaves the record if its folder holds any file.
+    # Remove a record where linking stopped before the copy was replaced. Any saved original
+    # is another link to the file still in the library, so removing it loses nothing.
     def clear(id)
       with_lock(create: false) do
         batch = read(id)
         raise Error, "This restore record is unavailable." unless batch
-        unless state(batch) == "no_backup"
-          raise Error, "This record has a saved original or finished linking. Open it to restore or purge instead."
+        unless %w[no_backup not_replaced].include?(state(batch))
+          raise Error, "This record holds a saved original that differs from the library file, or linking finished. Open it to restore or purge instead."
         end
 
-        remove_record(batch.fetch("id"))
+        remove_unreplaced(batch)
       end
+    end
+
+    # Record linking that finished when its last update was lost. Skipped if another operation is running.
+    def settle(batches)
+      with_lock(create: false) do
+        batches.each do |listed|
+          batch = read(listed.fetch("id"))
+          write_manifest(batch.merge("state" => "linked")) if batch && batch["state"] == "pending" && state(batch) == "linked"
+        end
+      end
+    rescue Error, SystemCallError
+      nil
     end
 
     private
@@ -332,10 +348,24 @@ module DuplicateAdjudicator
       write_index(read_index.except(id))
     end
 
-    def discard_record(id)
-      remove_record(id)
+    # Callers hold the lock.
+    def remove_unreplaced(batch)
+      backup = backup_path(batch)
+      if backup.exist? || backup.symlink?
+        unless state(batch) == "not_replaced"
+          raise Error, "The saved original differs from the library file. It was left in place."
+        end
+
+        File.unlink(backup)
+      end
+      remove_record(batch.fetch("id"))
+    end
+
+    def discard_record(batch)
+      remove_unreplaced(batch)
+      true
     rescue Error, SystemCallError
-      nil
+      false
     end
 
     def read_manifest(directory)

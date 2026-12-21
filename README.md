@@ -54,7 +54,7 @@ The plan’s **Acknowledge keeper and linked copies** option starts checked. It 
 
 Retained originals still occupy disk space. **Saved originals** estimates the space that purging can reclaim from the space each original used when it was linked. Treat that total as an upper bound. Snapshots, shared blocks, and other hard links to an original can reduce actual savings.
 
-**Needs attention** lists records where linking stopped partway. If linking stopped before the original was saved, there is nothing to restore, and **Clear record** or **Clear selected** removes the record without touching your libraries. Records that still hold a saved original offer **Restore original** or **Finish recovery** instead, or explain what to compare by hand.
+**Needs attention** lists records where linking stopped partway. If linking stopped before the copy was replaced, there is nothing to restore. **Clear record** or **Clear selected** removes the record, and any saved original that is the same file still in your library, without touching your libraries. Records where linking finished move to **Waiting to be purged** when you view them. Records whose files changed afterward explain what to compare by hand.
 
 The tabs sort records by their last recorded state. Only the records on the current page are checked on disk, so the page stays fast with thousands of saved originals. A record whose files changed outside ManyDupes shows what needs review when you view it, and purging always checks the files first. The restore folder keeps a list of its records in `.manydupes-index.json`. If you delete that file, ManyDupes rebuilds it the next time you open **Saved originals**.
 

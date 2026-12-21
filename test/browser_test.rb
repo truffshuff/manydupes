@@ -203,7 +203,7 @@ class BrowserTest < Minitest::Test
     end
     SANDBOX.join("duplicates", ".manydupes-index.json").delete
     visit "#{ROOT}/backups?view=attention"
-    assert_text "Clear records with nothing saved"
+    assert_text "Clear records where linking stopped"
     check "Select all on this page"
     assert_text "2 records selected"
     check "Remove the selected records"
@@ -212,6 +212,22 @@ class BrowserTest < Minitest::Test
     assert_no_selector ".da-backup"
     assert_equal 1, saved_originals.size
     assert_equal 1, SANDBOX.join("duplicates").children.count(&:directory?)
+  end
+
+  def test_hides_bulk_clearing_when_nothing_on_the_page_can_be_cleared
+    link_through_browser
+    record = SANDBOX.join("duplicates").children.find(&:directory?)
+    manifest = record.join("manifest.json")
+    batch = JSON.parse(manifest.read)
+    manifest.write(JSON.generate(batch.merge("state" => "pending")))
+    SANDBOX.join("duplicates", ".manydupes-index.json").delete
+    target = SANDBOX.join(batch.fetch("target"))
+    target.delete
+    target.write("replaced")
+    visit "#{ROOT}/backups?view=attention"
+    assert_text "keep or delete it yourself"
+    assert_no_text "Clear records where linking stopped"
+    assert_no_selector "[data-purge-choice]"
   end
 
   private

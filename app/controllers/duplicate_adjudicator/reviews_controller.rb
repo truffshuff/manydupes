@@ -871,6 +871,8 @@ module DuplicateAdjudicator
       @backup_page = page.clamp(1, @backup_pages)
       @batches = matching.slice((@backup_page - 1) * BACKUPS_PER_PAGE, BACKUPS_PER_PAGE) || []
       @backup_states = @batches.to_h { |batch| [batch.fetch("id"), storage_operations.state(batch)] }
+      unfinished = @batches.select { |batch| batch["state"] == "pending" && @backup_states[batch.fetch("id")] == "linked" }
+      storage_operations.settle(unfinished) if unfinished.any? && !::SiteSettings.demo_mode_enabled?
       # Waiting originals can be purged. Records that stopped before saving an original can be cleared.
       @bulk_action = {"pending" => "purge", "attention" => "clear"}[@backup_view]
       @purge_choices = @bulk_action ? matching.map { |batch| [batch.fetch("id"), batch["allocation_bytes"].to_i] } : []

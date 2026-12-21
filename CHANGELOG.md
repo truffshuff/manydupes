@@ -1,5 +1,12 @@
 # ManyDupes release history
 
+## 0.15.3
+
+- **Clear selected** now also handles records where linking stopped after the original was saved but before the copy was replaced. Their saved original is the same file that is still in your library, so clearing removes that extra link and the record. Nothing is lost.
+- Records where linking finished but the last update was lost move to **Waiting to be purged** once you view them, so you can purge them with the others.
+- **Select all on this page** is hidden when nothing on the page can be selected. Before, it unchecked itself.
+- A link that fails before the copy is replaced no longer leaves its saved original and record behind.
+
 ## 0.15.2
 
 - Clear the records under **Needs attention** that have nothing saved, one at a time or with **Clear selected**. Earlier versions left one of these behind each time linking a copy failed before its original was saved, and the page offered no action for them. Clearing removes only the record and refuses any record that still holds a saved original.

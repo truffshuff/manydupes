@@ -76,8 +76,8 @@ en:
         confirm: Permanently delete the selected originals
         button: Purge selected
       clear:
-        title: Clear records with nothing saved
-        help: Linking stopped before these originals were saved, so there is nothing to restore or purge. Clearing removes only the record. Files in your libraries are not touched. Each record is checked first and kept if it holds a saved original.
+        title: Clear records where linking stopped
+        help: Linking stopped before these copies were replaced, so there is nothing to restore or purge. Clearing removes the record and any saved original that is the same file still in your library. Files in your libraries are not touched. Each record is checked first and kept if its saved original differs.
         noun:
           one: record
           other: records
@@ -87,6 +87,7 @@ en:
         one_button: Clear record
       clear_actions: Record and actions
       no_backup: Linking stopped before the original was saved, so this record has nothing to restore. The file at its Manyfold path was not replaced.
+      not_replaced: Linking stopped before the copy was replaced. The saved original is the same file that is still at its Manyfold path, so clearing loses nothing.
       manual: The files changed after this record was made, so ManyDupes leaves them as they are. Compare any saved original below with the file at the Manyfold path, then keep or delete it yourself.
       select: Select %{path}
       select_page: Select all on this page
