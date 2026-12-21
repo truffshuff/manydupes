@@ -1,5 +1,12 @@
 # ManyDupes release history
 
+## 0.15.0
+
+- Open the purge page from **Review and purge** in the queue header, and from the results after you link copies.
+- Rename **Restore backups** to **Saved originals**, because you both restore and purge there.
+- Show about how many pages are left to review with the current filters.
+- Say in link plans that space is freed once you purge the saved originals. The plan for a single group now shows its total too.
+
 ## 0.14.0
 
 - Purge several saved originals at once from **Restore backups**, including every one older than 7, 30, or 90 days. Records are split into waiting, needs attention, and finished, and long lists are paged.

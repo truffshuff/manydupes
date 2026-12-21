@@ -3,7 +3,9 @@
   <div class="da-storage-paths" tabindex="-1" data-action-result>
     <h2>Hard-link plan</h2>
     <p>Keeper <code><%= copy_label(@batch_keeper) %></code></p>
-    <p><%= pluralize(eligible, "copy") %> eligible to link. Original files are retained under <code><%= @restore_root %></code>.</p>
+    <p><%= pluralize(eligible, "copy") %> eligible to link. Original files are retained under <code><%= @restore_root %></code>.
+      <% total = @batch_preview.sum { |entry| entry[:plan]&.pair&.bytes.to_i } %>
+      <% if total.positive? %><strong><%= t("manydupes.plan.savings", size: number_to_human_size(total)) %></strong>.<% end %></p>
     <% if eligible.positive? %>
       <p class="da-muted">Uncheck any copies you want to keep independent. Both Manyfold paths stay in place. In-place edits will affect linked copies.</p>
     <% end %>
@@ -19,7 +21,7 @@
             <%= check_box_tag "targets[]", entry.fetch(:copy).public_id, true, id: nil %>
             <span><%= copy_label(entry.fetch(:copy)) %>
               <% if (bytes = entry.fetch(:plan).pair.bytes) %>
-                <span class="da-muted">· <%= t("manydupes.plan.savings", size: number_to_human_size(bytes)) %></span>
+                <span class="da-muted">· <%= t("manydupes.plan.copy_savings", size: number_to_human_size(bytes)) %></span>
               <% end %>
             </span>
           </label>
@@ -69,6 +71,8 @@
         <% end %>
         <%= button_tag t("manydupes.plan.continue"), name: "confirm", value: "1", class: "da-button da-primary" %>
       <% end %>
+    <% elsif counts[:linked] %>
+      <%= link_to t("manydupes.backups.review_purge"), backups_url, class: "da-button" %>
     <% end %>
   </div>
   <ul class="da-batch-results">

@@ -35,7 +35,7 @@
             <% eligible = group.fetch(:entries).count { |entry| entry[:plan] } %>
             <summary>Keep <strong><%= copy_label(group.fetch(:keeper)) %></strong> · <%= pluralize(eligible, "eligible copy", "eligible copies") %>
               <% bytes = group.fetch(:entries).sum { |entry| entry[:plan]&.pair&.bytes.to_i } %>
-              <% if bytes.positive? %><span class="da-muted">· <%= t("manydupes.plan.savings", size: number_to_human_size(bytes)) %></span><% end %>
+              <% if bytes.positive? %><span class="da-muted">· <%= t("manydupes.plan.copy_savings", size: number_to_human_size(bytes)) %></span><% end %>
             </summary>
             <ul>
               <% group.fetch(:entries).each do |entry| %>

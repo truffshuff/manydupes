@@ -6,11 +6,11 @@
     <div class="da-brand">
       <span class="da-brand-mark" aria-hidden="true"><span></span></span>
       <h1><%= t("manydupes.name") %></h1>
-      <p data-queue-summary data-summary-url="<%= summary_url %>" role="status"><%= t("manydupes.queue_description") %></p>
+      <p data-queue-summary data-summary-url="<%= summary_url %>" data-backups-url="<%= backups_url %>" role="status"><%= t("manydupes.queue_description") %></p>
     </div>
     <div class="da-actions da-header-action">
       <%= link_to "Manyfold duplicate warnings", native_duplicate_warnings_url, class: "da-button" %>
-      <%= link_to "Restore backups", backups_url, class: "da-button" %>
+      <%= link_to t("manydupes.backups.title"), backups_url, class: "da-button" %>
     </div>
   </header>
 
@@ -73,7 +73,8 @@
       </div>
     <% else %>
       <% unless SiteSettings.demo_mode_enabled? %>
-        <section class="da-panel da-section" data-page-links hidden>
+        <section class="da-panel da-section" data-page-links data-backups-url="<%= backups_url %>"
+            data-backups-label="<%= t("manydupes.backups.review_purge") %>" hidden>
           <h2>Bulk actions for this page</h2>
           <%= form_with url: page_link_url("plan"), method: :post, local: true, class: "da-actions",
             data: {page_link_preview: true, keep_url: page_link_url("keep")} do |form| %>

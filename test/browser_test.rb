@@ -86,6 +86,12 @@ class BrowserTest < Minitest::Test
     assert_no_button "Continue linking"
     assert_equal 1, files.map { |file| inode(file) }.uniq.size
     assert_selector ".da-batch-results a", text: "View saved original", count: 4
+    click_link "Review and purge saved originals"
+    assert_button "Purge selected", disabled: true
+    visit ROOT
+    find("[data-queue-summary] a", text: "Review and purge").click
+    assert_selector "h1", text: "Saved originals"
+    assert_selector ".da-backup", count: 4
   end
 
   def test_links_a_page_over_several_requests
@@ -94,9 +100,10 @@ class BrowserTest < Minitest::Test
     second = duplicate("a/2.stl", "bb/2.stl", content: "x" * 5000)
     visit ROOT
     click_button "Review page link plan"
-    assert_text(/3 copies selected in 2 groups\. Up to .* after purge\./)
+    assert_text(/3 copies selected in 2 groups\. Frees up to .* once you purge the saved originals\./)
     click_button "Link checked copies and keep backups"
     assert_text "Finished linking 2 selected groups. 3 linked."
+    assert_link "Review and purge saved originals"
     [first, second].each { |files| assert_equal 1, files.map { |file| inode(file) }.uniq.size }
     assert_text "No more groups need review."
   end

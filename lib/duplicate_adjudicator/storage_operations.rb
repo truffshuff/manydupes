@@ -169,7 +169,7 @@ module DuplicateAdjudicator
         end
       end
     rescue SystemCallError
-      raise Error, "The copy operation could not finish. Check the current file and Restore backups before retrying."
+      raise Error, "The copy operation could not finish. Check the current file and Saved originals before retrying."
     end
 
     def batches
@@ -289,7 +289,7 @@ module DuplicateAdjudicator
         finished
       end
     rescue SystemCallError
-      raise Error, "The operation could not finish. Reload Restore backups to see its current state."
+      raise Error, "The operation could not finish. Reload Saved originals to see its current state."
     end
 
     private
@@ -393,7 +393,7 @@ module DuplicateAdjudicator
     def assert_unchanged!(path, expected, links: nil)
       current = regular_stat(path)
       unless current && content_stamp(current) == content_stamp(expected)
-        raise Error, "The stored path or file attributes changed (#{path.relative_path_from(@mount)}). Check Restore backups before retrying."
+        raise Error, "The stored path or file attributes changed (#{path.relative_path_from(@mount)}). Check Saved originals before retrying."
       end
       if links && current.nlink != links
         raise Error, "The original has another hard link (#{path.relative_path_from(@mount)}). Review the hard-link plan again."

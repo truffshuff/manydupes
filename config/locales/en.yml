@@ -14,7 +14,11 @@ en:
         one: About 1 group to review
         other: About %{number} groups to review
       savings: Up to %{size} of duplicate files
+      pages:
+        one: 1 page
+        other: "%{number} pages"
       purge: "%{size} waiting to be purged"
+      review_purge: Review and purge %{size}
     filters:
       type: File type
       all_types: All file types
@@ -42,13 +46,15 @@ en:
         in_progress: Warning in progress
         none: No Manyfold warning
     plan:
-      savings: Up to %{size} after purge
+      savings: Frees up to %{size} once you purge the saved originals
+      copy_savings: Frees up to %{size}
       continue: Continue linking
       acknowledge_others: To acknowledge a copy you keep independent, use its More menu.
       progress: Linked %{done} of %{total} copies so far.
     backups:
-      title: Restore backups
-      views: Saved originals
+      title: Saved originals
+      review_purge: Review and purge saved originals
+      views: Saved original status
       pending: Waiting to be purged
       attention: Needs attention
       finished: Finished

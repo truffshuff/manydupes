@@ -117,7 +117,18 @@ class ControllerTest < ActionDispatch::IntegrationTest
     get "#{ROOT}/summary"
     assert_equal "About 1 group to review", response.parsed_body["groups"]
     assert_equal "Up to 2 KB of duplicate files", response.parsed_body["savings"]
+    assert_equal "1 page", response.parsed_body["pages"]
     assert_nil response.parsed_body["purge"]
+    link_all(duplicate("a/4.stl", "b/4.stl"))
+    duplicate("a/5.stl", "b/5.stl")
+    with_constant(DuplicateAdjudicator::Index, :GROUPS_PER_PAGE, 1) { get "#{ROOT}/summary" }
+    assert_equal "2 pages", response.parsed_body["pages"]
+    assert_match(/\AReview and purge \d/, response.parsed_body["purge"])
+  end
+
+  def test_summary_omits_pages_when_nothing_is_left
+    get "#{ROOT}/summary"
+    assert_nil response.parsed_body["pages"]
   end
 
   def test_keep_all_copies_acknowledges_warnings_and_copies_without_one
@@ -213,7 +224,7 @@ class ControllerTest < ActionDispatch::IntegrationTest
   def test_a_page_plan_totals_savings_and_returns_unfinished_copies
     files = duplicate("a/1.stl", "bb/1.stl", "cc/1.stl")
     post "#{ROOT}/page-links/plan", params: {digests: [files.first.digest], keeper_rule: "shortest"}
-    assert_match(/Up to .* after purge/, response.body)
+    assert_match(/Frees up to .* once you purge the saved originals/, response.body)
     group = css_select("[data-page-link-group]").first
     targets = css_select('input[name="targets[]"]').map { |input| input["value"] }
     apply = ->(ids) { post "#{ROOT}/page-links/apply", params: {plan: group["data-page-link-token"], confirm: "1", acknowledge: "1", targets: ids} }

@@ -69,10 +69,12 @@ module DuplicateAdjudicator
       rescue StorageOperations::Error
         0
       end
+      pages = rows.size.ceildiv(Index::GROUPS_PER_PAGE)
       render json: {
         groups: t("manydupes.summary.groups", count: rows.size, number: helpers.number_with_delimiter(rows.size)),
+        pages: (t("manydupes.summary.pages", count: pages, number: helpers.number_with_delimiter(pages)) if pages.positive?),
         savings: (t("manydupes.summary.savings", size: helpers.number_to_human_size(rows.sum(&:savings))) if rows.any?),
-        purge: (t("manydupes.summary.purge", size: helpers.number_to_human_size(purge)) if purge.positive?)
+        purge: (t("manydupes.summary.review_purge", size: helpers.number_to_human_size(purge)) if purge.positive?)
       }
     end
 
