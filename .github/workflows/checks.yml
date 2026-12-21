@@ -28,6 +28,7 @@ jobs:
           ruby test/storage_operations_test.rb
           ruby test/review_store_test.rb
           ruby test/package_test.rb
+          ruby test/index_test.rb
           node --check lib/duplicate_adjudicator/review.js
       - name: Build and check the release package
         run: |

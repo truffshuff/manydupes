@@ -41,13 +41,7 @@ module DuplicateAdjudicator
       authorize ::Library, :index?
       set_filters
       models = @library ? visible_models.where(library_id: @library.id) : visible_models
-      paths = Set.new
-      models.distinct.pluck(:path).each do |path|
-        while path.present? && path != "." && paths.add?(path)
-          path = path.rpartition("/").first
-        end
-      end
-      render json: paths.sort_by { |path| [path.downcase, path] }
+      render json: Index.folder_choices(models.distinct.pluck(:path), @folder)
     end
 
     def queue_links

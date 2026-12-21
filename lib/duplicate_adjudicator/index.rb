@@ -34,6 +34,20 @@ module DuplicateAdjudicator
       end
     end
 
+    # Top-level folders, plus the parents and immediate subfolders of the current folder.
+    def self.folder_choices(paths, current = nil)
+      parts = current.to_s.split("/")
+      choices = (1..parts.size).map { |depth| parts.first(depth).join("/") }.to_set
+      paths.each do |path|
+        next if path.to_s.empty? || path == "."
+
+        folders = path.split("/")
+        choices << folders.first
+        choices << folders.first(parts.size + 1).join("/") if parts.any? && folders.first(parts.size) == parts
+      end
+      choices.sort_by { |path| [path.downcase, path] }
+    end
+
     def initialize(files)
       @files = files.reorder(nil)
       @candidates = @files.without_special.where("model_files.size > 0").where.not(digest: [nil, ""])

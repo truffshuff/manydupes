@@ -21,7 +21,8 @@
       <%= link_to "All groups", queue_url(review: "all"),
         aria: {current: @review_view == "all" ? "page" : nil} %>
     </nav>
-    <%= form_with url: queue_url(library: nil, folder: nil, q: nil, after: nil, sort: nil), method: :get, local: true, class: "da-panel da-filters" do %>
+    <%= form_with url: queue_url(library: nil, folder: nil, q: nil, after: nil, sort: nil), method: :get, local: true, class: "da-panel da-filters",
+      autocomplete: "off", data: {queue_filters: true} do %>
       <%= hidden_field_tag :review, @review_view, id: nil if @review_view %>
       <div>
         <%= label_tag :library, "Library" %>
@@ -47,7 +48,7 @@
     <% end %>
 
     <% if @library || @folder || @search.present? %>
-      <p class="da-muted">A group is listed if any copy matches the filter. Opening it shows all indexed copies you can access.</p>
+      <p class="da-muted">A group is listed if any copy matches the filter. Comparisons and page link plans include all of its copies, even those outside the filter.</p>
     <% end %>
 
     <% if @sort %>
@@ -69,7 +70,7 @@
               <%= form.label :keeper_rule, "Keeper rule" %>
               <%= form.select :keeper_rule, DuplicateAdjudicator::ReviewsController::PAGE_KEEPERS.invert.to_a + [["Keep all copies", "keep_all"]] %>
             </div>
-            <%= form.submit "Review page link plan", class: "da-button da-primary" %>
+            <%= form.submit "Review page link plan", class: "da-button da-primary", "data-disable-with": false %>
           <% end %>
           <p class="da-muted" data-page-link-status role="status"></p>
           <div data-page-link-content></div>

@@ -1,5 +1,15 @@
 # ManyDupes release history
 
+## 0.13.2
+
+- Update the queue as soon as you choose a library, folder, or sort order. Previously, a page link plan could use the unfiltered queue if you had not clicked **Filter**.
+- Explain that comparisons and page link plans include copies outside the current filter.
+
+## 0.13.1
+
+- List only top-level folders in the folder filter, so large libraries load it quickly. Filtering by a folder adds the folders directly inside it.
+- Keep the page link plan button available after it is used on a page with no groups.
+
 ## 0.13.0
 
 - Filter the review queue with a folder dropdown scoped to the selected library. A folder selection includes its subfolders.
