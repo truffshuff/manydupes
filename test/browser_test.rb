@@ -193,6 +193,27 @@ class BrowserTest < Minitest::Test
     page.current_window.resize_to(1400, 1000)
   end
 
+  def test_clears_records_with_nothing_saved
+    link_through_browser
+    records = SANDBOX.join("duplicates").children.select { |path| path.directory? }
+    records.first(2).each do |record|
+      record.join("files").glob("**/*.stl").each(&:delete)
+      manifest = record.join("manifest.json")
+      manifest.write(JSON.generate(JSON.parse(manifest.read).merge("state" => "pending")))
+    end
+    SANDBOX.join("duplicates", ".manydupes-index.json").delete
+    visit "#{ROOT}/backups?view=attention"
+    assert_text "Clear records with nothing saved"
+    check "Select all on this page"
+    assert_text "2 records selected"
+    check "Remove the selected records"
+    click_button "Clear selected"
+    assert_text "Cleared 2 records."
+    assert_no_selector ".da-backup"
+    assert_equal 1, saved_originals.size
+    assert_equal 1, SANDBOX.join("duplicates").children.count(&:directory?)
+  end
+
   private
 
   def open_group(name)

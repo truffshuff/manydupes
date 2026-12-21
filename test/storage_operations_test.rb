@@ -359,6 +359,44 @@ class StorageOperationsTest < Minitest::Test
     assert_equal 0, @store.pending_bytes(@store.batches)
   end
 
+  def test_a_link_that_stops_before_saving_the_original_leaves_no_record
+    store = Class.new(DuplicateAdjudicator::StorageOperations) do
+      private
+
+      def make_backup_directories(*) = raise(Errno::ENOSPC)
+    end.new([@library_a, @library_b], root: @root.to_s)
+    plan = store.plan(@left, @right)
+    error = assert_raises(DuplicateAdjudicator::StorageOperations::Error) do
+      store.apply(@left, @right, digest: @digest, fingerprint: plan.fingerprint, warnings: [])
+    end
+    assert_match(/out of space/, error.message)
+    assert_nil error.backup_id
+    assert_empty @store.batches
+    assert_empty @root.children.select(&:directory?)
+  end
+
+  def test_clears_only_records_with_nothing_saved
+    linked = apply
+    @right_path.delete
+    @right_path.write("same bytes")
+    leftover = apply
+    saved_original(leftover).delete
+    manifest = @root.join(leftover, "manifest.json")
+    manifest.write(JSON.generate(JSON.parse(manifest.read).merge("state" => "pending")))
+    assert_equal "no_backup", @store.state(@store.read(leftover))
+
+    error = assert_raises(DuplicateAdjudicator::StorageOperations::Error) { @store.clear(linked) }
+    assert_match(/saved original/, error.message)
+    @root.join(leftover, "files", "notes.txt").write("mine")
+    assert_raises(DuplicateAdjudicator::StorageOperations::Error) { @store.clear(leftover) }
+    @root.join(leftover, "files", "notes.txt").delete
+
+    @store.clear(leftover)
+    refute @root.join(leftover).exist?
+    assert_equal [linked], @store.batches.map { |batch| batch["id"] }
+    assert saved_original(linked).exist?
+  end
+
   private
 
   def apply(plan = @store.plan(@left, @right))

@@ -1,5 +1,11 @@
 # ManyDupes release history
 
+## 0.15.2
+
+- Clear the records under **Needs attention** that have nothing saved, one at a time or with **Clear selected**. Earlier versions left one of these behind each time linking a copy failed before its original was saved, and the page offered no action for them. Clearing removes only the record and refuses any record that still holds a saved original.
+- A link that fails before its original is saved no longer leaves a record behind.
+- Explain what to check for records whose files changed outside ManyDupes.
+
 ## 0.15.1
 
 - **Saved originals** loads quickly again with thousands of saved originals. It used to check every record's files on disk each time it opened, which could time out on network storage. Now it reads a list of records kept in the restore folder and checks only the records on the page. The purge total in the queue header uses the same list.

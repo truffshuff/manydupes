@@ -274,8 +274,23 @@ class ControllerTest < ActionDispatch::IntegrationTest
     target.delete
     target.write("replaced")
     get "#{ROOT}/backups", params: {record: ids.first}
-    assert_select "#backup-#{ids.first}", text: /need manual review/
+    assert_select "#backup-#{ids.first}", text: /keep or delete it yourself/
     assert_select "#backup-#{ids.first} [data-purge-choice]", 0
+  end
+
+  def test_clears_records_that_stopped_before_saving_an_original
+    ids = link_all(duplicate("a/1.stl", "b/1.stl", "c/1.stl"))
+    leftover(ids.first)
+    get "#{ROOT}/backups", params: {view: "attention"}
+    assert_select "[aria-current=page]", "Needs attention (1)"
+    assert_select "#backup-#{ids.first} [data-purge-choice]", 1
+    assert_select "[data-purge-form][data-mode=clear]"
+    post "#{ROOT}/backups/#{ids.last}/clear", params: {confirm: "1"}, headers: {Accept: "application/json"}
+    assert_response :unprocessable_content
+    post "#{ROOT}/backups/#{ids.first}/clear", params: {confirm: "1", view: "attention"}
+    assert_redirected_to "#{ROOT}/backups?view=attention"
+    refute SANDBOX.join("duplicates", ids.first).exist?
+    assert SANDBOX.join("duplicates", ids.last).exist?
   end
 
   def test_purges_as_json_and_reports_a_changed_file
@@ -370,6 +385,15 @@ class ControllerTest < ActionDispatch::IntegrationTest
     fields << [button["name"], button["value"]] if button
     post form["action"], params: URI.encode_www_form(fields), headers: {"Content-Type" => "application/x-www-form-urlencoded"}
     assert_response :success
+  end
+
+  # A record from before 0.15.2 for a link that stopped before the original was saved.
+  def leftover(id)
+    record = SANDBOX.join("duplicates", id)
+    record.join("files").glob("**/*.stl").each(&:delete)
+    manifest = record.join("manifest.json")
+    manifest.write(JSON.generate(JSON.parse(manifest.read).merge("state" => "pending")))
+    SANDBOX.join("duplicates", ".manydupes-index.json").delete
   end
 
   def link_all(files)

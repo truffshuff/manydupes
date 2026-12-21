@@ -23,5 +23,6 @@ DuplicateAdjudicator::Engine.routes.draw do
   get "backups", to: "duplicate_adjudicator/reviews#backups"
   post "backups/:id/restore", to: "duplicate_adjudicator/reviews#restore_copy"
   post "backups/:id/purge", to: "duplicate_adjudicator/reviews#purge_backup"
+  post "backups/:id/clear", to: "duplicate_adjudicator/reviews#clear_backup"
   post "group/:digest/warnings", to: "duplicate_adjudicator/reviews#warnings", as: :warnings
 end

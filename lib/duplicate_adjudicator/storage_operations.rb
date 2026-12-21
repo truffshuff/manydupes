@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "digest"
+require "find"
 require "json"
 require "pathname"
 require "securerandom"
@@ -102,13 +103,18 @@ module DuplicateAdjudicator
         }
         batch_directory = @root.join(id)
         make_directory(batch_directory)
-        write_manifest(batch)
-
-        backup = backup_path(batch)
-        make_backup_directories(batch_directory, backup.dirname)
-        assert_unchanged!(pair.target_path, pair.target, links: 1)
-        File.link(pair.target_path, backup)
-        backup_saved = true
+        begin
+          write_manifest(batch)
+          backup = backup_path(batch)
+          make_backup_directories(batch_directory, backup.dirname)
+          assert_unchanged!(pair.target_path, pair.target, links: 1)
+          File.link(pair.target_path, backup)
+          backup_saved = true
+        rescue Error, SystemCallError
+          # Nothing was saved or changed, so the record has nothing to restore.
+          discard_record(id) unless backup_saved
+          raise
+        end
         sync_directory(backup.dirname)
         assert_unchanged!(backup, pair.target)
 
@@ -230,6 +236,8 @@ module DuplicateAdjudicator
 
       live = identity(regular_stat(@mount.join(batch.fetch("target"))))
       saved = identity(regular_stat(backup_path(batch)))
+      # Linking stopped before the original was saved. Versions before 0.15.2 left these records behind.
+      return "no_backup" if batch["state"] == "pending" && !saved
       return (batch["state"] == "detached") ? "detached" : "linked" if live == batch["keeper_inode"] && saved == batch["original_inode"]
       return "original_in_place" if live == batch["original_inode"] && saved == batch["original_inode"]
       return "restored" if live == batch["original_inode"] && !saved && %w[linked detached].include?(batch["state"])
@@ -289,7 +297,46 @@ module DuplicateAdjudicator
       raise Error, "The operation could not finish. Reload Saved originals to see its current state."
     end
 
+    # Remove a record that has no saved original. Leaves the record if its folder holds any file.
+    def clear(id)
+      with_lock(create: false) do
+        batch = read(id)
+        raise Error, "This restore record is unavailable." unless batch
+        unless state(batch) == "no_backup"
+          raise Error, "This record has a saved original or finished linking. Open it to restore or purge instead."
+        end
+
+        remove_record(batch.fetch("id"))
+      end
+    end
+
     private
+
+    def remove_record(id)
+      directory = safe_directory(@root.join(id))
+      files, folders = [], []
+      Find.find(directory.to_s) do |entry|
+        path = Pathname.new(entry)
+        stat = path.lstat
+        if stat.directory?
+          folders << path
+        elsif stat.file? && path.dirname == directory && (path.basename.to_s == "manifest.json" || path.basename.to_s.start_with?(".manifest-"))
+          files << path
+        else
+          raise Error, "The record folder holds other files. It was left in place."
+        end
+      end
+      files.each { |path| File.unlink(path) }
+      folders.reverse_each { |path| Dir.rmdir(path) }
+      sync_directory(@root)
+      write_index(read_index.except(id))
+    end
+
+    def discard_record(id)
+      remove_record(id)
+    rescue Error, SystemCallError
+      nil
+    end
 
     def read_manifest(directory)
       JSON.parse(File.open(directory.join("manifest.json"), READ_FILE) { |file| file.read(65_537) })

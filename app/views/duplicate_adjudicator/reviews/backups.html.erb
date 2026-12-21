@@ -29,19 +29,20 @@
     <% end %>
 
     <% if @purge_choices.present? && !SiteSettings.demo_mode_enabled? %>
-      <form class="da-panel da-section" data-purge-form data-purge-choices="<%= @purge_choices.to_json %>"
-          data-purge-url="<%= backup_action_url("ID", "purge") %>" data-csrf="<%= form_authenticity_token %>" hidden>
-        <h2><%= t("manydupes.backups.bulk") %></h2>
-        <p class="da-muted"><%= t("manydupes.backups.bulk_help") %></p>
+      <% bulk = "manydupes.backups.#{@bulk_action}" %>
+      <form class="da-panel da-section" data-purge-form data-purge-choices="<%= @purge_choices.to_json %>" data-mode="<%= @bulk_action %>"
+          data-purge-url="<%= backup_action_url("ID", @bulk_action) %>" data-csrf="<%= form_authenticity_token %>" hidden>
+        <h2><%= t("#{bulk}.title") %></h2>
+        <p class="da-muted"><%= t("#{bulk}.help") %></p>
         <div class="da-actions">
           <label class="da-check"><input type="checkbox" data-select-page> <%= t("manydupes.backups.select_page") %></label>
           <% if @purge_choices.size > @batches.size %>
-            <label class="da-check"><input type="checkbox" data-select-all> <%= t("manydupes.backups.select_all", count: @purge_choices.size) %></label>
+            <label class="da-check"><input type="checkbox" data-select-all> <%= t("manydupes.backups.select_all", count: @purge_choices.size, noun: t("#{bulk}.noun", count: @purge_choices.size)) %></label>
           <% end %>
         </div>
-        <label class="da-check"><input type="checkbox" data-purge-confirm> <%= t("manydupes.backups.confirm") %></label>
+        <label class="da-check"><input type="checkbox" data-purge-confirm> <%= t("#{bulk}.confirm") %></label>
         <div class="da-actions">
-          <button class="da-button da-danger" type="submit" disabled><%= t("manydupes.backups.purge") %></button>
+          <button class="da-button<%= " da-danger" if @bulk_action == "purge" %>" type="submit" disabled><%= t("#{bulk}.button") %></button>
           <span class="da-muted" data-purge-status role="status"></span>
         </div>
         <ul class="da-batch-results" data-purge-errors hidden></ul>
@@ -56,7 +57,8 @@
       <% state = @backup_states.fetch(id) %>
       <section class="da-panel da-section da-backup" id="backup-<%= id %>">
         <h2 class="da-check">
-          <% if @backup_view == "pending" && %w[linked detached].include?(state) && !SiteSettings.demo_mode_enabled? %>
+          <% selectable = (@bulk_action == "purge") ? %w[linked detached].include?(state) : state == "no_backup" %>
+          <% if @bulk_action && selectable && !SiteSettings.demo_mode_enabled? %>
             <input type="checkbox" value="<%= id %>" data-purge-choice hidden aria-label="<%= t("manydupes.backups.select", path: batch.fetch("target")) %>">
           <% end %>
           <span><%= batch.fetch("target") %></span>
@@ -65,6 +67,8 @@
           <time datetime="<%= batch.fetch("created_at") %>"><%= backup_time(batch) %></time> ·
           <% if %w[linked detached].include?(state) %>
             <%= state == "detached" ? "Independent copy" : "Linked" %> · <%= batch["allocation_bytes"] ? "#{number_to_human_size(batch['allocation_bytes'])} pending purge" : "Original retained" %>
+          <% elsif state == "no_backup" %>
+            <%= t("manydupes.backups.no_backup") %>
           <% elsif state == "original_in_place" %>
             The original is still at its Manyfold path. Finish recovery to clear this record’s saved copy.
           <% elsif state == "restored" %>
@@ -72,35 +76,46 @@
           <% elsif state == "purged" %>
             Backup purged<%= " · up to #{number_to_human_size(batch['allocation_bytes'])} released" if batch["allocation_bytes"] %>
           <% else %>
-            The recorded paths need manual review. The plugin leaves any saved original in place.
+            <%= t("manydupes.backups.manual") %>
           <% end %>
         </p>
 
         <% unless %w[restored purged].include?(state) %>
           <details class="da-checksum">
-            <summary>Saved original and actions</summary>
-            <p class="da-backup-path"><code><%= @restore_root.join(id, "files", batch.fetch("target")) %></code></p>
-            <% if !SiteSettings.demo_mode_enabled? && %w[linked detached original_in_place].include?(state) %>
-              <div class="da-actions da-backup-actions">
-                <%= form_with url: backup_action_url(id, "restore"), method: :post, local: true, class: "da-storage-form" do %>
+            <summary><%= (state == "no_backup") ? t("manydupes.backups.clear_actions") : "Saved original and actions" %></summary>
+            <% if state == "no_backup" %>
+              <p>Manyfold path <code><%= @restore_root.dirname.join(batch.fetch("target")) %></code></p>
+              <% unless SiteSettings.demo_mode_enabled? %>
+                <%= form_with url: backup_action_url(id, "clear"), method: :post, local: true, class: "da-storage-form" do %>
                   <%= render "backup_location" %>
-                  <label>
-                    <%= check_box_tag :confirm, "1", false, id: nil, required: true %>
-                    <%= state != "original_in_place" ? "Put the saved original back at its Manyfold path" : "Keep the original at its Manyfold path" %>
-                  </label>
-                  <%= submit_tag(state != "original_in_place" ? "Restore original" : "Finish recovery", class: "da-button da-primary") %>
+                  <label><%= check_box_tag :confirm, "1", false, id: nil, required: true %> <%= t("manydupes.backups.clear.one_confirm") %></label>
+                  <%= submit_tag t("manydupes.backups.clear.one_button"), class: "da-button" %>
                 <% end %>
-                <% if %w[linked detached].include?(state) %>
-                  <%= form_with url: backup_action_url(id, "purge"), method: :post, local: true, class: "da-storage-form" do %>
+              <% end %>
+            <% else %>
+              <p class="da-backup-path"><code><%= @restore_root.join(id, "files", batch.fetch("target")) %></code></p>
+              <% if !SiteSettings.demo_mode_enabled? && %w[linked detached original_in_place].include?(state) %>
+                <div class="da-actions da-backup-actions">
+                  <%= form_with url: backup_action_url(id, "restore"), method: :post, local: true, class: "da-storage-form" do %>
                     <%= render "backup_location" %>
                     <label>
                       <%= check_box_tag :confirm, "1", false, id: nil, required: true %>
-                      Permanently delete the saved original
+                      <%= state != "original_in_place" ? "Put the saved original back at its Manyfold path" : "Keep the original at its Manyfold path" %>
                     </label>
-                    <%= submit_tag "Purge backup", class: "da-button da-danger" %>
+                    <%= submit_tag(state != "original_in_place" ? "Restore original" : "Finish recovery", class: "da-button da-primary") %>
                   <% end %>
-                <% end %>
-              </div>
+                  <% if %w[linked detached].include?(state) %>
+                    <%= form_with url: backup_action_url(id, "purge"), method: :post, local: true, class: "da-storage-form" do %>
+                      <%= render "backup_location" %>
+                      <label>
+                        <%= check_box_tag :confirm, "1", false, id: nil, required: true %>
+                        Permanently delete the saved original
+                      </label>
+                      <%= submit_tag "Purge backup", class: "da-button da-danger" %>
+                    <% end %>
+                  <% end %>
+                </div>
+              <% end %>
             <% end %>
           </details>
         <% end %>

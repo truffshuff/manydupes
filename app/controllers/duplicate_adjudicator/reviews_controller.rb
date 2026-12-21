@@ -372,6 +372,10 @@ module DuplicateAdjudicator
       finish_backup(:purge)
     end
 
+    def clear_backup
+      finish_backup(:clear)
+    end
+
     def warnings
       authorize ::Library, :index?
       return head :forbidden if ::SiteSettings.demo_mode_enabled?
@@ -867,7 +871,9 @@ module DuplicateAdjudicator
       @backup_page = page.clamp(1, @backup_pages)
       @batches = matching.slice((@backup_page - 1) * BACKUPS_PER_PAGE, BACKUPS_PER_PAGE) || []
       @backup_states = @batches.to_h { |batch| [batch.fetch("id"), storage_operations.state(batch)] }
-      @purge_choices = (@backup_view == "pending") ? matching.map { |batch| [batch.fetch("id"), batch["allocation_bytes"].to_i] } : []
+      # Waiting originals can be purged. Records that stopped before saving an original can be cleared.
+      @bulk_action = {"pending" => "purge", "attention" => "clear"}[@backup_view]
+      @purge_choices = @bulk_action ? matching.map { |batch| [batch.fetch("id"), batch["allocation_bytes"].to_i] } : []
     rescue StorageOperations::Error => error
       @backup_error = error.message
     end
@@ -885,13 +891,21 @@ module DuplicateAdjudicator
     def finish_backup(action)
       authorize ::Library, :index?
       return head :forbidden if ::SiteSettings.demo_mode_enabled?
-      formats = (action == :purge) ? [:html, :json] : [:html]
+      formats = (action == :restore) ? [:html] : [:html, :json]
       return head :not_acceptable unless formats.include?(request.format.symbol)
       return head :bad_request unless params[:confirm] == "1"
 
       @libraries = policy_scope(::Library).to_a
       batch = storage_operations.read(params[:id])
       return head :not_found unless batch
+
+      if action == :clear
+        storage_operations.clear(batch.fetch("id"))
+        return render json: {bytes: 0} if request.format.json?
+
+        flash[:notice] = "Cleared the record."
+        return redirect_to backups_url(view: params[:view].presence, age: params[:age].presence, page: params[:page].presence), status: :see_other
+      end
 
       file = policy_scope(::ModelFile).where(model_id: policy_scope(::Model).local
         .where(library_id: @libraries.map(&:id)).reorder(nil).select(:id))

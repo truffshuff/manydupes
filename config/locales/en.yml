@@ -67,15 +67,32 @@ en:
       empty_attention: No saved originals need attention.
       empty_finished: No saved originals have been restored or purged yet.
       empty_age: No saved originals are that old.
-      bulk: Purge several backups
-      bulk_help: Purging permanently deletes the saved originals. Linked copies stay in Manyfold. Each one is checked first and kept if anything has changed.
+      purge:
+        title: Purge several backups
+        help: Purging permanently deletes the saved originals. Linked copies stay in Manyfold. Each one is checked first and kept if anything has changed.
+        noun:
+          one: backup
+          other: backups
+        confirm: Permanently delete the selected originals
+        button: Purge selected
+      clear:
+        title: Clear records with nothing saved
+        help: Linking stopped before these originals were saved, so there is nothing to restore or purge. Clearing removes only the record. Files in your libraries are not touched. Each record is checked first and kept if it holds a saved original.
+        noun:
+          one: record
+          other: records
+        confirm: Remove the selected records
+        button: Clear selected
+        one_confirm: Remove this record. Files in your libraries are not touched.
+        one_button: Clear record
+      clear_actions: Record and actions
+      no_backup: Linking stopped before the original was saved, so this record has nothing to restore. The file at its Manyfold path was not replaced.
+      manual: The files changed after this record was made, so ManyDupes leaves them as they are. Compare any saved original below with the file at the Manyfold path, then keep or delete it yourself.
       select: Select %{path}
       select_page: Select all on this page
       select_all:
-        one: Select the 1 matching backup
-        other: Select all %{count} matching backups
-      confirm: Permanently delete the selected originals
-      purge: Purge selected
+        one: Select the 1 matching %{noun}
+        other: Select all %{count} matching %{noun}
       previous: Previous page
       next: Next page
       page: Page %{page} of %{pages}
