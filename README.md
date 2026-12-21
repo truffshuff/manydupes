@@ -91,8 +91,9 @@ node --check lib/duplicate_adjudicator/review.js
 Build the release ZIP from a commit, then check it before publishing or uploading it:
 
 ```sh
-git archive --format=zip --prefix=duplicate_adjudicator/ -o /tmp/duplicate_adjudicator.zip HEAD
-bin/check-package /tmp/duplicate_adjudicator.zip
+mkdir -p dist
+git archive --format=zip --prefix=duplicate_adjudicator/ -o dist/duplicate_adjudicator.zip HEAD
+bin/check-package dist/duplicate_adjudicator.zip
 ```
 
 Manyfold needs the folder entries that `git archive` includes. A ZIP without them uploads with no error, but the plugin does not load.
