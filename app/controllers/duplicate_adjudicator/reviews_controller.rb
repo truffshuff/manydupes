@@ -22,7 +22,7 @@ module DuplicateAdjudicator
 
     helper_method :queue_url, :group_url, :verify_url, :asset_url, :core_routes, :roles_for,
       :native_file_url, :review_namespace, :group_action_url, :backups_url, :backup_action_url, :review_import_url,
-      :queue_links_url, :copy_label, :native_duplicate_warnings_url, :native_warning_status, :page_link_url
+      :queue_links_url, :copy_label, :native_duplicate_warnings_url, :native_warning_status, :page_link_url, :folders_url
 
     def index
       @title = t("manydupes.name")
@@ -30,11 +30,24 @@ module DuplicateAdjudicator
       refill = params[:refill] == "1" && @review_view.nil?
       @queue_entry_after = refill ? queue_cursor(params[:queue_after]) : @after
       size = refill ? QUEUE_REFILL_SIZE : Index::GROUPS_PER_PAGE
-      rows = inventory.groups(library_id: @library&.id, search: @search, after: @after, sort: @sort, limit: size + 1)
+      rows = inventory.groups(library_id: @library&.id, folder: @folder, search: @search, after: @after, sort: @sort, limit: size + 1)
       @groups = rows.first(size)
       load_queue_review(check_links: refill)
       @next_page = @groups.last.cursor(@sort) if rows.size > size && @groups.any?
       render partial: "queue_refill", layout: false if refill
+    end
+
+    def folders
+      authorize ::Library, :index?
+      set_filters
+      models = @library ? visible_models.where(library_id: @library.id) : visible_models
+      paths = Set.new
+      models.distinct.pluck(:path).each do |path|
+        while path.present? && path != "." && paths.add?(path)
+          path = path.rpartition("/").first
+        end
+      end
+      render json: paths.sort_by { |path| [path.downcase, path] }
     end
 
     def queue_links
@@ -184,6 +197,23 @@ module DuplicateAdjudicator
       render json: {groups: outcomes}
     rescue StorageOperations::Error => error
       render json: {error: error.message}, status: :unprocessable_content
+    end
+
+    def keep_page_copies
+      authorize ::Library, :index?
+      return head :forbidden if ::SiteSettings.demo_mode_enabled?
+
+      groups = params[:groups]
+      unless groups.is_a?(ActionController::Parameters) && groups.keys.size.between?(1, Index::GROUPS_PER_PAGE) &&
+          groups.each_pair.all? { |digest, fingerprint| checksum(digest) && fingerprint.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(fingerprint) }
+        return render json: {error: "Reload the queue before reviewing this page."}, status: :bad_request
+      end
+
+      set_filters
+      outcomes = groups.keys.to_h do |digest|
+        [digest, acknowledge_page_group(digest, groups.fetch(digest), keep: true)]
+      end
+      render json: {groups: outcomes}
     end
 
     def show
@@ -508,14 +538,16 @@ module DuplicateAdjudicator
       mounted_url("/review-import")
     end
 
-    def save_copy_acknowledgments(digest, snapshot, action, copy_ids, progress: nil)
+    def save_copy_acknowledgments(digest, snapshot, action, copy_ids, progress: nil, keep: false)
       added = 0
       review_store.update(digest, snapshot.fingerprint) do |state|
         if action == "acknowledge"
           added = (copy_ids - state["copies"]).size
           state["copies"] |= copy_ids
           saved_count = (progress[:unwarned] & state["copies"]).size
-          if state.dig("decision", "type") == "later" && saved_count + progress[:acknowledged] == snapshot.copies.size
+          if keep
+            state["decision"] = {"type" => "keep", "copy" => state.dig("decision", "copy")}
+          elsif state.dig("decision", "type") == "later" && saved_count + progress[:acknowledged] == snapshot.copies.size
             preferred = state.dig("decision", "copy")
             state["decision"] = preferred ? {"type" => "prefer", "copy" => preferred} : nil
           end
@@ -622,30 +654,37 @@ module DuplicateAdjudicator
         return {error: "This group now has eligible copies. Review a new plan."}
       end
 
-      count = ::ModelFile.transaction do
-        current = inventory.snapshot(digest, lock: true)
-        next if current.fingerprint != snapshot.fingerprint
+      acknowledge_page_group(digest, snapshot.fingerprint, warning_ids: group.fetch("warnings"), unwarned_ids: group.fetch("copies", []))
+    end
 
-        warnings = group_warnings(current).where(id: group.fetch("warnings"), ignored: false, in_progress: false).order(:id).lock.to_a
+    def acknowledge_page_group(digest, fingerprint, warning_ids: nil, unwarned_ids: nil, keep: false)
+      snapshot, count = ::ModelFile.transaction do
+        current = inventory.snapshot(digest, lock: true)
+        next if current.copies.size < 2 || current.fingerprint != fingerprint
+
+        scope = group_warnings(current).where(ignored: false, in_progress: false)
+        scope = scope.where(id: warning_ids) if warning_ids
+        warnings = scope.order(:id).lock.to_a
         warnings.each { |warning| authorize warning, :update? }
         warnings.each { |warning| warning.update!(ignored: true) }
-        warnings.size
+        [current, warnings.size]
       end
-      return {error: "The indexed copies changed. Review a new plan."} if count.nil?
+      return {error: "The indexed copies changed. Reload the queue and review the group again."} unless snapshot
 
       progress = copy_progress(snapshot, warning_states(group_warnings(snapshot)))
-      unwarned = group.fetch("copies", []) & progress[:unwarned]
-      copies_acknowledged, notice = save_page_copy_acknowledgments(digest, snapshot, progress, unwarned)
+      unwarned = progress[:unwarned]
+      unwarned &= unwarned_ids if unwarned_ids
+      copies_acknowledged, notice = save_page_copy_acknowledgments(digest, snapshot, progress, unwarned, keep: keep)
       {acknowledged: count, copies_acknowledged: copies_acknowledged, notice: notice, fingerprint: snapshot.fingerprint,
-       linked: queue_group_linked?(snapshot), progress: progress, review: saved_review(digest)}
+       linked: (queue_group_linked?(snapshot) unless keep), progress: progress, review: saved_review(digest)}
     rescue ActiveRecord::ActiveRecordError, Pundit::NotAuthorizedError
       {error: "Manyfold could not acknowledge the warnings for this group."}
     end
 
-    def save_page_copy_acknowledgments(digest, snapshot, progress, copies)
-      return [0, nil] if copies.empty?
+    def save_page_copy_acknowledgments(digest, snapshot, progress, copies, keep:)
+      return [0, nil] if copies.empty? && !keep
 
-      [save_copy_acknowledgments(digest, snapshot, "acknowledge", copies, progress: progress), nil]
+      [save_copy_acknowledgments(digest, snapshot, "acknowledge", copies, progress: progress, keep: keep), nil]
     rescue ReviewStore::Error
       [0, copy_acknowledgment_error]
     end
@@ -834,19 +873,19 @@ module DuplicateAdjudicator
     def set_filters
       @libraries = policy_scope(::Library).to_a
       @library = @libraries.find { |record| record.public_id == params[:library] } if params[:library].is_a?(String)
+      @folder = params[:folder].presence if params[:folder].is_a?(String)
       @search = params[:q].is_a?(String) ? params[:q].strip[0, 160] : ""
       @sort = (params[:sort] == "savings") ? "savings" : nil
       @after = queue_cursor(params[:after])
       @review_view = (params[:review] == "all") ? "all" : nil
     end
 
+    def visible_models
+      policy_scope(::Model).local.where(library_id: @libraries.map(&:id)).reorder(nil)
+    end
+
     def inventory
-      @inventory ||= begin
-        libraries = @libraries.map(&:id)
-        models = policy_scope(::Model).local.where(library_id: libraries).reorder(nil)
-        files = policy_scope(::ModelFile).joins(:model).where(model_id: models.select(:id))
-        Index.new(files)
-      end
+      @inventory ||= Index.new(policy_scope(::ModelFile).joins(:model).where(model_id: visible_models.select(:id)))
     end
 
     def load_group
@@ -893,7 +932,7 @@ module DuplicateAdjudicator
       unless inline?
         sizes = @snapshot.copies.map(&:size)
         cursor = (@sort == "savings") ? "#{sizes.sum - sizes.max}-#{@digest}" : @digest
-        @next_group = inventory.groups(library_id: @library&.id, search: @search, after: cursor, sort: @sort, limit: 1).first
+        @next_group = inventory.groups(library_id: @library&.id, folder: @folder, search: @search, after: cursor, sort: @sort, limit: 1).first
       end
       true
     end
@@ -1009,11 +1048,15 @@ module DuplicateAdjudicator
     end
 
     def filter_params
-      {library: @library&.public_id, q: @search.presence, after: @after, review: @review_view, sort: @sort}
+      {library: @library&.public_id, folder: @folder, q: @search.presence, after: @after, review: @review_view, sort: @sort}
     end
 
     def queue_url(**options)
       mounted_url("/", **filter_params.merge(options))
+    end
+
+    def folders_url
+      mounted_url("/folders")
     end
 
     def page_link_url(action)

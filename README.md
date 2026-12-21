@@ -12,7 +12,7 @@ For a manual install, extract the ZIP into your configured plugin directory. The
 
 ## Review a group
 
-- Filter by library, filename, folder, or model name. A matching copy brings the whole checksum group into view, including copies in other libraries.
+- Choose a library and use the **Folder** dropdown to include that folder and its subfolders. The text search still matches filenames, folder paths, and model names. A matching copy brings the whole checksum group into view, including copies in other libraries.
 - Click **Open for review** to expand the group. Every copy on the current page has a card with its preview, path, size, roles, and visible collection memberships. Click **Choose keeper and review links** on the copy you want to keep. The keeper stays visible as you page through larger groups. A shared-path badge identifies duplicate records that reference the same indexed path within one library.
 - Use **Verify checksum** to hash the stored attachment, up to 64 MiB per copy. Use the file and model links to inspect each copy in Manyfold.
 - **Needs review** hides groups you finish and brings later groups forward to fill the page. Groups with an active Manyfold duplicate warning stay visible until that warning is acknowledged or clears. The queue checks which copies already share storage after it displays the first page. Linking part of a group leaves its remaining independent copies eligible for review. Use **All groups** to revisit completed groups.
@@ -44,11 +44,13 @@ Retained originals still occupy disk space. **Restore backups** estimates the sp
 
 ### Link multiple groups on a page
 
-Use **Bulk links for this page** above the queue. Choose a keeper rule and select **Review page link plan**. **Left copy** and **Right copy** use the pair that opens by default for each group. **Shortest path** uses the full library-relative filename. **Fewest folders** prefers shallower paths, and **Alphabetical path** sorts the full library-relative filename. Ties use index order.
+Use **Bulk actions for this page** above the queue. Choose a keeper rule and select **Review page link plan**. **Left copy** and **Right copy** use the pair that opens by default for each group. **Shortest path** uses the full library-relative filename. **Fewest folders** prefers shallower paths, and **Alphabetical path** sorts the full library-relative filename. Ties use index order.
 
 The plan checks the groups currently shown, including their copies in other libraries. Eligible targets start checked. Expand a group to inspect or uncheck individual targets. The selected group count updates to match the group count used when you choose **Link checked copies and keep backups**. Results are listed for each copy. The next plan uses the groups currently on the page, including any that have moved forward.
 
 Use **Acknowledge groups with no link targets** to complete the acknowledgment step for groups with zero eligible copies. The plan shows how many open Manyfold warnings and copies without warnings this will cover. This also works for PDFs and images with no native warning. The files stay in place and warnings that Manyfold is still processing stay in the queue.
+
+Choose **Keep all copies** in the keeper rule dropdown, then select **Keep all copies and acknowledge warnings** to review every group currently shown. This keeps the existing files and storage intact, acknowledges open duplicate warnings on Manyfold’s **Problems** screen, and records copies without a warning in ManyDupes. Finished groups clear from **Needs review** as the next groups move up. Checks still in progress stay visible.
 
 ### Make a linked copy independent
 

@@ -21,11 +21,16 @@
       <%= link_to "All groups", queue_url(review: "all"),
         aria: {current: @review_view == "all" ? "page" : nil} %>
     </nav>
-    <%= form_with url: queue_url(library: nil, q: nil, after: nil, sort: nil), method: :get, local: true, class: "da-panel da-filters" do %>
+    <%= form_with url: queue_url(library: nil, folder: nil, q: nil, after: nil, sort: nil), method: :get, local: true, class: "da-panel da-filters" do %>
       <%= hidden_field_tag :review, @review_view, id: nil if @review_view %>
       <div>
         <%= label_tag :library, "Library" %>
         <%= select_tag :library, options_for_select(@libraries.map { |library| [library.name, library.public_id] }, @library&.public_id), include_blank: "All libraries", class: "form-select" %>
+      </div>
+      <div>
+        <%= label_tag :folder, "Folder" %>
+        <%= select_tag :folder, options_for_select(@folder ? [@folder] : [], @folder), include_blank: "All folders",
+          class: "form-select", data: {folder_options_url: folders_url} %>
       </div>
       <div>
         <%= label_tag :q, "Filename, folder, or model" %>
@@ -36,12 +41,12 @@
         <%= select_tag :sort, options_for_select([["Checksum order", ""], ["Largest estimated savings", "savings"]], @sort), class: "form-select" %>
       </div>
       <%= submit_tag "Filter", class: "da-button da-primary" %>
-      <% if @library || @search.present? %>
-        <%= link_to "Clear", queue_url(library: nil, q: nil, after: nil), class: "da-button" %>
+      <% if @library || @folder || @search.present? %>
+        <%= link_to "Clear", queue_url(library: nil, folder: nil, q: nil, after: nil), class: "da-button" %>
       <% end %>
     <% end %>
 
-    <% if @library || @search.present? %>
+    <% if @library || @folder || @search.present? %>
       <p class="da-muted">A group is listed if any copy matches the filter. Opening it shows all indexed copies you can access.</p>
     <% end %>
 
@@ -57,12 +62,12 @@
     <% else %>
       <% unless SiteSettings.demo_mode_enabled? %>
         <section class="da-panel da-section" data-page-links hidden>
-          <h2>Bulk links for this page</h2>
+          <h2>Bulk actions for this page</h2>
           <%= form_with url: page_link_url("plan"), method: :post, local: true, class: "da-actions",
-            data: {page_link_preview: true} do |form| %>
+            data: {page_link_preview: true, keep_url: page_link_url("keep")} do |form| %>
             <div>
               <%= form.label :keeper_rule, "Keeper rule" %>
-              <%= form.select :keeper_rule, DuplicateAdjudicator::ReviewsController::PAGE_KEEPERS.map { |value, label| [label, value] } %>
+              <%= form.select :keeper_rule, DuplicateAdjudicator::ReviewsController::PAGE_KEEPERS.invert.to_a + [["Keep all copies", "keep_all"]] %>
             </div>
             <%= form.submit "Review page link plan", class: "da-button da-primary" %>
           <% end %>

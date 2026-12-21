@@ -39,9 +39,14 @@ module DuplicateAdjudicator
       @candidates = @files.without_special.where("model_files.size > 0").where.not(digest: [nil, ""])
     end
 
-    def groups(library_id:, search:, after:, sort: nil, limit: GROUPS_PER_PAGE + 1)
+    def groups(library_id:, search:, after:, folder: nil, sort: nil, limit: GROUPS_PER_PAGE + 1)
       seeds = @candidates
       seeds = seeds.where(models: {library_id: library_id}) if library_id
+      if folder
+        prefix = "#{folder}/"
+        seeds = seeds.where("models.path = :folder OR SUBSTR(models.path, 1, :length) = :prefix",
+          folder: folder, length: prefix.length, prefix: prefix)
+      end
       if search.present?
         literal = ::ModelFile.sanitize_sql_like(search.downcase, "!")
         seeds = seeds.where(
@@ -50,7 +55,7 @@ module DuplicateAdjudicator
         )
       end
       candidates = @candidates
-      candidates = candidates.where(digest: seeds.select(:digest)) if library_id || search.present?
+      candidates = candidates.where(digest: seeds.select(:digest)) if library_id || folder || search.present?
       grouped = candidates.group("model_files.digest").having("COUNT(*) > 1")
       if sort == "savings"
         if after

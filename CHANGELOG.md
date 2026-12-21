@@ -1,5 +1,13 @@
 # ManyDupes release history
 
+## 0.13.0
+
+- Filter the review queue with a folder dropdown scoped to the selected library. A folder selection includes its subfolders.
+
+## 0.12.0
+
+- Keep every copy and acknowledge open duplicate warnings for all groups currently shown in the review queue in one action.
+
 ## [0.11.3](https://github.com/truffshuff/manydupes/releases/tag/v0.11.3)
 
 - Fetch a fresh queue or comparison when returning to ManyDupes through browser history.
