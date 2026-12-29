@@ -7,6 +7,9 @@ require "pathname"
 module DuplicateAdjudicator
   class Index
     GROUPS_PER_PAGE = 24
+    PAGE_SIZES = [24, 50, 100, 250, 500, 1000].freeze
+    # Most groups one request may check or change. The browser splits larger pages into several requests.
+    GROUPS_PER_REQUEST = 24
     COPIES_PER_PAGE = 50
     SHA512 = /\A[0-9a-f]{128}\z/
 

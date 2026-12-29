@@ -1,5 +1,11 @@
 # ManyDupes release history
 
+## 0.16.0
+
+- Choose how many groups to show at once with **Groups per page**: 24, 50, 100, 250, 500, or 1,000. The default is still 24, and each browser remembers its own choice.
+- Bulk actions cover every group on the page at any size. Large pages are checked and acknowledged 24 groups at a time, with progress shown, so a big page does not run into request time limits. If one of those requests fails, the finished groups stay finished and the message says so.
+- Page link plans stay valid for 12 hours instead of 30 minutes, because linking a large page can take longer than that. Every file is still checked again just before it is linked.
+
 ## 0.15.5
 
 - Recognize saved originals and linked copies after the share holding them is mounted again. Network and FUSE shares can get a new device number each time they are mounted, while their inode numbers stay the same. ManyDupes used to require both to match, so every record made before a remount needed attention, and purging or restoring it failed. It now accepts a new device number when the inode number matches and the file is on the same share as the restore folder.

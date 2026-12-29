@@ -6,6 +6,11 @@ module DuplicateAdjudicator
   class ReviewsController < ::ApplicationController
     SCAN_ROWS = 480
     SCAN_SLICE = 48
+    # Most groups to send for one refill. The browser asks again until its page is full.
+    REFILL_GROUPS = 240
+    PAGE_SIZE_COOKIE = :manydupes_groups_per_page
+    # Linking a large page takes a while. Every group is checked again before its files change.
+    PAGE_PLAN_LIFETIME = 12.hours
     BACKUPS_PER_PAGE = 50
     # Views group records by their saved state. Only the records shown are checked on disk.
     BACKUP_VIEWS = {
@@ -47,16 +52,17 @@ module DuplicateAdjudicator
     def index
       @title = t("manydupes.name")
       set_filters
+      remember_page_size
       refill = params[:refill] == "1" && @review_view.nil?
       @queue_entry_after = refill ? queue_cursor(params[:queue_after]) : @after
       if @review_view.nil?
-        load_pending_groups(after: @after, size: Index::GROUPS_PER_PAGE, check_links: refill,
+        load_pending_groups(after: @after, size: refill ? [@page_size, REFILL_GROUPS].min : @page_size, check_links: refill,
           seconds: refill ? refill_scan_seconds : first_scan_seconds)
       else
-        rows = inventory.rows(**queue_filters, after: @after, sort: @sort, limit: Index::GROUPS_PER_PAGE + 1)
-        @groups = inventory.load_examples(rows.first(Index::GROUPS_PER_PAGE))
+        rows = inventory.rows(**queue_filters, after: @after, sort: @sort, limit: @page_size + 1)
+        @groups = inventory.load_examples(rows.first(@page_size))
         load_queue_states(@groups)
-        @next_page = rows[Index::GROUPS_PER_PAGE - 1].cursor(@sort) if rows.size > Index::GROUPS_PER_PAGE
+        @next_page = rows[@page_size - 1].cursor(@sort) if rows.size > @page_size
       end
       render partial: "queue_refill", layout: false if refill
     end
@@ -72,7 +78,7 @@ module DuplicateAdjudicator
       rescue StorageOperations::Error
         0
       end
-      pages = rows.size.ceildiv(Index::GROUPS_PER_PAGE)
+      pages = rows.size.ceildiv(@page_size)
       render json: {
         groups: t("manydupes.summary.groups", count: rows.size, number: helpers.number_with_delimiter(rows.size)),
         pages: (t("manydupes.summary.pages", count: pages, number: helpers.number_with_delimiter(pages)) if pages.positive?),
@@ -91,7 +97,7 @@ module DuplicateAdjudicator
     def queue_links
       authorize ::Library, :index?
       requested = params[:digests]
-      unless requested.is_a?(Array) && requested.size.between?(1, Index::GROUPS_PER_PAGE) &&
+      unless requested.is_a?(Array) && requested.size.between?(1, Index::GROUPS_PER_REQUEST) &&
           requested.all? { |digest| checksum(digest) }
         return head :bad_request
       end
@@ -111,7 +117,7 @@ module DuplicateAdjudicator
 
       digests = params[:digests]
       rule = params[:keeper_rule]
-      unless digests.is_a?(Array) && digests.size.between?(1, Index::GROUPS_PER_PAGE) &&
+      unless digests.is_a?(Array) && digests.size.between?(1, Index::GROUPS_PER_REQUEST) &&
           digests.all? { |digest| checksum(digest) } && PAGE_KEEPERS.key?(rule)
         return head :bad_request
       end
@@ -138,7 +144,7 @@ module DuplicateAdjudicator
         fingerprints = batch_fingerprints(entries)
         token = if fingerprints.any?
           storage_verifier.generate({"context" => [current_user.id.to_s, digest, copy.public_id, snapshot.fingerprint],
-            "targets" => fingerprints}, purpose: "page-link-copies", expires_in: 30.minutes)
+            "targets" => fingerprints}, purpose: "page-link-copies", expires_in: PAGE_PLAN_LIFETIME)
         end
         if fingerprints.empty?
           warning_ids = snapshot.copies.flat_map do |item|
@@ -161,7 +167,7 @@ module DuplicateAdjudicator
         @page_warning_count = acknowledgment_groups.values.sum { |group| group.fetch("warnings").size }
         @page_unwarned_count = acknowledgment_groups.values.sum { |group| group.fetch("copies").size }
         @page_warning_token = storage_verifier.generate({"account" => current_user.id.to_s, "groups" => acknowledgment_groups},
-          purpose: "acknowledge-page-warnings", expires_in: 30.minutes)
+          purpose: "acknowledge-page-warnings", expires_in: PAGE_PLAN_LIFETIME)
       end
       render partial: "page_link_plan", layout: false
     rescue StorageOperations::Error => error
@@ -243,7 +249,7 @@ module DuplicateAdjudicator
       return head :forbidden if ::SiteSettings.demo_mode_enabled?
 
       groups = params[:groups]
-      unless groups.is_a?(ActionController::Parameters) && groups.keys.size.between?(1, Index::GROUPS_PER_PAGE) &&
+      unless groups.is_a?(ActionController::Parameters) && groups.keys.size.between?(1, Index::GROUPS_PER_REQUEST) &&
           groups.each_pair.all? { |digest, fingerprint| checksum(digest) && fingerprint.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(fingerprint) }
         return render json: {error: "Reload the queue before reviewing this page."}, status: :bad_request
       end
@@ -1011,6 +1017,19 @@ module DuplicateAdjudicator
       @sort = (params[:sort] == "checksum") ? "checksum" : "savings"
       @after = queue_cursor(params[:after])
       @review_view = (params[:review] == "all") ? "all" : nil
+      @page_size = page_size(params[:per_page]) || page_size(cookies[PAGE_SIZE_COOKIE]) || Index::GROUPS_PER_PAGE
+    end
+
+    def page_size(value)
+      Index::PAGE_SIZES.find { |size| size.to_s == value }
+    end
+
+    # Each browser keeps its own page size, so links do not need to carry it.
+    def remember_page_size
+      return unless page_size(params[:per_page])
+
+      cookies[PAGE_SIZE_COOKIE] = {value: @page_size.to_s, expires: 1.year, path: request.script_name.presence || "/",
+        httponly: true, same_site: :lax}
     end
 
     def queue_filters

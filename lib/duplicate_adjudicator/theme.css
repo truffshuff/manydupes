@@ -322,6 +322,7 @@
 .da [data-page-link-content] { inline-size: 100%; min-inline-size: 0; }
 .da .da-page-link-form { inline-size: 100%; }
 .da .da-page-link-form fieldset { inline-size: 100%; min-inline-size: 0; }
+.da :is([data-page-link-groups], [data-page-link-footer]) { display: contents; }
 .da .da-page-link-group { border-block-start: 1px solid var(--da-line); padding-block: 7px; overflow-wrap: anywhere; }
 .da .da-page-link-group summary { cursor: pointer; color: var(--da-accent); }
 .da .da-page-link-group ul { padding-inline-start: 24px; margin-block-start: 6px; }

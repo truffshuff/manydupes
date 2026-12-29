@@ -29,6 +29,7 @@ en:
       other: Other files
       savings: Largest estimated savings
       checksum: Checksum order
+      per_page: Groups per page
     queue:
       savings: Up to %{size} saved
     comparison:

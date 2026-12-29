@@ -74,6 +74,66 @@ class BrowserTest < Minitest::Test
     assert_equal 0, Problem.count
   end
 
+  def test_keeps_every_group_on_a_large_page
+    60.times { |i| duplicate("a/#{i}.stl", "b/#{i}.stl", content: "x" * (i + 1)) }
+    visit ROOT
+    select "50", from: "Groups per page"
+    assert_selector ".da-group", count: 50
+    visit ROOT
+    assert_selector ".da-group", count: 50
+    select "Keep all copies", from: "Keeper rule"
+    click_button "Keep all copies and acknowledge warnings"
+    assert_text "Kept all copies in 50 groups. Acknowledged 100 Manyfold warnings"
+    assert_selector ".da-group", count: 10
+    assert_equal 20, Problem.count
+  end
+
+  def test_reports_what_finished_when_a_large_page_stops_partway
+    30.times { |i| duplicate("a/#{i}.stl", "b/#{i}.stl", content: "x" * (i + 1)) }
+    visit "#{ROOT}?per_page=50"
+    assert_selector ".da-group", count: 30
+    fail_after_first("page-links/keep")
+    select "Keep all copies", from: "Keeper rule"
+    click_button "Keep all copies and acknowledge warnings"
+    assert_text "Kept all copies in 24 groups. Acknowledged 48 Manyfold warnings"
+    assert_text "Stopped before finishing the page. Could not acknowledge warnings (HTTP 504)."
+    assert_selector ".da-group", count: 6
+    assert_equal 12, Problem.count
+  end
+
+  def test_keeps_the_finished_part_of_a_large_plan
+    30.times { |i| duplicate("a/#{i}.stl", "bb/#{i}.stl", content: "x" * (i + 1)) }
+    visit "#{ROOT}?per_page=50"
+    fail_after_first("page-links/plan")
+    click_button "Review page link plan"
+    assert_text "This plan covers the first 24 of 30 groups."
+    assert_text "24 copies selected in 24 groups"
+  end
+
+  # The first request covers only groups that are already linked, and the second has the copies to link.
+  def test_combines_the_plans_of_a_large_page
+    linked = (31..56).map { |i| duplicate("a/#{i}.stl", "bb/#{i}.stl", content: "x" * i) }
+    linked.each do |keeper, copy|
+      File.unlink(copy.full_path)
+      File.link(keeper.full_path, copy.full_path)
+    end
+    separate = (1..4).map { |i| duplicate("a/#{i}.stl", "bb/#{i}.stl", content: "x" * i) }
+    visit "#{ROOT}?per_page=50"
+    assert_selector ".da-group", count: 30
+    click_button "Review page link plan"
+    assert_text "Checked 30 groups. 4 groups can link copies."
+    assert_text "In 26 groups with zero eligible copies, acknowledge 52 Manyfold warnings and 0 copies without a warning."
+    assert_text "4 copies selected in 4 groups"
+    assert_selector "[data-page-link-group]", count: 30
+    click_button "Acknowledge groups with no link targets"
+    assert_text "Acknowledged 52 Manyfold warnings"
+    assert_selector ".da-group", count: 4
+    click_button "Link checked copies and keep backups"
+    assert_text "Finished linking 4 selected groups. 4 linked."
+    separate.each { |files| assert_equal 1, files.map { |file| inode(file) }.uniq.size }
+    assert_text "No more groups need review."
+  end
+
   def test_links_a_group_over_several_requests_without_more_clicks
     Reviews.link_seconds = 0
     files = duplicate(*("a".."e").map { |name| "#{name}/1.stl" })
@@ -235,6 +295,17 @@ class BrowserTest < Minitest::Test
   def open_group(name)
     find(".da-group > summary", text: name).click
     assert_selector ".da-group[open] [data-comparison]"
+  end
+
+  # Lets one request to this path through, then answers like a proxy that timed out.
+  def fail_after_first(path)
+    execute_script(<<~JS, path)
+      const path = arguments[0];
+      const original = window.fetch;
+      let calls = 0;
+      window.fetch = (url, options) => String(url).includes(path) && ++calls > 1
+        ? Promise.resolve(new Response("<html>", { status: 504 })) : original(url, options);
+    JS
   end
 
   def link_through_browser

@@ -1,13 +1,14 @@
+<%# review.js combines the plans of a large page. Keep its mergePagePlans in step with this markup. %>
 <div data-page-link-plan>
   <% if @page_link_error %>
     <p class="da-note" role="alert"><%= @page_link_error %></p>
   <% else %>
     <% eligible_groups = @page_link_plan.count { |group| group[:token] } %>
-    <p class="da-note">
-      Checked <%= pluralize(@page_link_plan.size, "group") %>. <%= pluralize(eligible_groups, "group") %> can link copies.
+    <% total = @page_link_plan.sum { |group| group.fetch(:entries, []).sum { |entry| entry[:plan]&.pair&.bytes.to_i } } %>
+    <p class="da-note" data-plan-totals="<%= {groups: @page_link_plan.size, eligible: eligible_groups, bytes: total}.to_json %>">
+      <span data-plan-counts>Checked <%= pluralize(@page_link_plan.size, "group") %>. <%= pluralize(eligible_groups, "group") %> can link copies.</span>
       Keeper rule <strong><%= @page_link_rule %></strong>.
-      <% total = @page_link_plan.sum { |group| group.fetch(:entries, []).sum { |entry| entry[:plan]&.pair&.bytes.to_i } } %>
-      <% if total.positive? %><strong><%= t("manydupes.plan.savings", size: number_to_human_size(total)) %></strong>.<% end %>
+      <span data-plan-savings><% if total.positive? %><strong><%= t("manydupes.plan.savings", size: number_to_human_size(total)) %></strong>.<% end %></span>
       Originals are retained under <code><%= @restore_root %></code>.
     </p>
     <% if @page_warning_token %>
@@ -15,7 +16,7 @@
         data: {page_warning_apply: true} do %>
         <%= hidden_field_tag :plan, @page_warning_token, id: nil %>
         <%= button_tag "Acknowledge groups with no link targets", name: "confirm", value: "1", class: "da-button da-primary" %>
-        <span class="da-muted">
+        <span class="da-muted" data-warning-totals="<%= {groups: @page_acknowledgment_groups, warnings: @page_warning_count, copies: @page_unwarned_count}.to_json %>">
           In <%= pluralize(@page_acknowledgment_groups, "group") %> with zero eligible copies, acknowledge
           <%= pluralize(@page_warning_count, "Manyfold warning") %> and
           <%= pluralize(@page_unwarned_count, "copy", "copies") %> without a warning. Files stay in place.
@@ -26,37 +27,41 @@
       data: {page_link_apply: true} do %>
       <fieldset class="da-batch-targets" data-page-link-selection>
         <legend>Review keepers and targets</legend>
-        <% @page_link_plan.each do |group| %>
-          <% if group[:problem] %>
-            <p><%= group[:problem] %></p>
-            <% next %>
+        <div data-page-link-groups>
+          <% @page_link_plan.each do |group| %>
+            <% if group[:problem] %>
+              <p><%= group[:problem] %></p>
+              <% next %>
+            <% end %>
+            <details class="da-page-link-group" data-page-link-group="<%= group.fetch(:digest) %>" data-page-link-token="<%= group[:token] %>">
+              <% eligible = group.fetch(:entries).count { |entry| entry[:plan] } %>
+              <summary>Keep <strong><%= copy_label(group.fetch(:keeper)) %></strong> · <%= pluralize(eligible, "eligible copy", "eligible copies") %>
+                <% bytes = group.fetch(:entries).sum { |entry| entry[:plan]&.pair&.bytes.to_i } %>
+                <% if bytes.positive? %><span class="da-muted">· <%= t("manydupes.plan.copy_savings", size: number_to_human_size(bytes)) %></span><% end %>
+              </summary>
+              <ul>
+                <% group.fetch(:entries).each do |entry| %>
+                  <% copy = entry.fetch(:copy) %>
+                  <li>
+                    <% if entry[:plan] %>
+                      <label><%= check_box_tag "targets[]", copy.public_id, true, id: nil, data: {bytes: entry[:plan].pair.bytes.to_i} %><span><%= copy_label(copy) %></span></label>
+                    <% else %>
+                      <%= copy_label(copy) %> · <%= entry[:status] == :shared ? "Already shares the keeper’s file." : entry.fetch(:message) %>
+                    <% end %>
+                  </li>
+                <% end %>
+              </ul>
+              <p data-page-link-group-result hidden></p>
+              <ul data-page-link-copy-results hidden></ul>
+            </details>
           <% end %>
-          <details class="da-page-link-group" data-page-link-group="<%= group.fetch(:digest) %>" data-page-link-token="<%= group[:token] %>">
-            <% eligible = group.fetch(:entries).count { |entry| entry[:plan] } %>
-            <summary>Keep <strong><%= copy_label(group.fetch(:keeper)) %></strong> · <%= pluralize(eligible, "eligible copy", "eligible copies") %>
-              <% bytes = group.fetch(:entries).sum { |entry| entry[:plan]&.pair&.bytes.to_i } %>
-              <% if bytes.positive? %><span class="da-muted">· <%= t("manydupes.plan.copy_savings", size: number_to_human_size(bytes)) %></span><% end %>
-            </summary>
-            <ul>
-              <% group.fetch(:entries).each do |entry| %>
-                <% copy = entry.fetch(:copy) %>
-                <li>
-                  <% if entry[:plan] %>
-                    <label><%= check_box_tag "targets[]", copy.public_id, true, id: nil, data: {bytes: entry[:plan].pair.bytes.to_i} %><span><%= copy_label(copy) %></span></label>
-                  <% else %>
-                    <%= copy_label(copy) %> · <%= entry[:status] == :shared ? "Already shares the keeper’s file." : entry.fetch(:message) %>
-                  <% end %>
-                </li>
-              <% end %>
-            </ul>
-            <p data-page-link-group-result hidden></p>
-            <ul data-page-link-copy-results hidden></ul>
-          </details>
-        <% end %>
+        </div>
         <% if eligible_groups.positive? %>
-          <p class="da-muted" data-page-link-selected aria-live="polite"></p>
-          <label><%= check_box_tag :acknowledge, "1", true, id: nil %> Acknowledge keepers and linked copies</label>
-          <%= button_tag "Link checked copies and keep backups", name: "confirm", value: "1", class: "da-button da-primary" %>
+          <div data-page-link-footer>
+            <p class="da-muted" data-page-link-selected aria-live="polite"></p>
+            <label><%= check_box_tag :acknowledge, "1", true, id: nil %> Acknowledge keepers and linked copies</label>
+            <%= button_tag "Link checked copies and keep backups", name: "confirm", value: "1", class: "da-button da-primary" %>
+          </div>
         <% end %>
       </fieldset>
     <% end %>

@@ -46,6 +46,10 @@
         <%= label_tag :sort, "Sort by" %>
         <%= select_tag :sort, options_for_select([[t("manydupes.filters.savings"), "savings"], [t("manydupes.filters.checksum"), "checksum"]], @sort), class: "form-select" %>
       </div>
+      <div>
+        <%= label_tag :per_page, t("manydupes.filters.per_page") %>
+        <%= select_tag :per_page, options_for_select(DuplicateAdjudicator::Index::PAGE_SIZES.map { |size| [number_with_delimiter(size), size] }, @page_size), class: "form-select" %>
+      </div>
       <%= submit_tag "Filter", class: "da-button da-primary" %>
       <% if @library || @folder || @type || @search.present? %>
         <%= link_to "Clear", queue_url(library: nil, folder: nil, q: nil, type: nil, after: nil), class: "da-button" %>
@@ -89,7 +93,7 @@
         </section>
       <% end %>
       <div class="da-queue" aria-label="Duplicate checksum groups" data-review-queue
-        data-page-size="<%= DuplicateAdjudicator::Index::GROUPS_PER_PAGE %>" data-next-after="<%= @next_page %>"
+        data-page-size="<%= @page_size %>" data-request-size="<%= DuplicateAdjudicator::Index::GROUPS_PER_REQUEST %>" data-next-after="<%= @next_page %>"
         data-page-url="<%= queue_url(after: nil) %>" data-link-check-url="<%= queue_links_url %>"
         data-refill-url="<%= queue_url(after: nil, refill: "1", queue_after: @after) if @review_view.nil? %>">
         <%= render "queue_rows" %>

@@ -70,6 +70,43 @@ class ControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  def test_groups_per_page_is_remembered
+    60.times { |i| duplicate("a/#{i}.txt", "b/#{i}.txt", content: "x" * (i + 1), warnings: false) }
+    get ROOT
+    assert_equal 24, queued.size
+    get ROOT, params: {per_page: "50"}
+    assert_equal 50, queued.size
+    assert_match(%r{path=#{ROOT};.*httponly; samesite=lax}io, Array(response.headers["Set-Cookie"]).join("\n"))
+    shown = queued
+    get css_select("[data-queue-next]").first["href"]
+    assert_equal 10, (queued - shown).size
+    assert_select "#per_page option[selected]", "50"
+    get "#{ROOT}/summary"
+    assert_equal "2 pages", response.parsed_body["pages"]
+    get ROOT, params: {review: "all"}
+    assert_equal 50, queued.size
+    ["7", "100000", "-1", ["1000"]].each do |value|
+      get ROOT, params: {per_page: value}
+      assert_equal 50, queued.size
+    end
+    get ROOT, params: {per_page: "1000"}
+    assert_equal 60, queued.size
+    with_constant(Reviews, :REFILL_GROUPS, 5) { get ROOT, params: {refill: "1"} }
+    assert_equal 5, queued.size
+    assert_predicate css_select("[data-queue-refill]").first["data-next-after"], :present?
+  end
+
+  def test_one_request_never_covers_a_whole_large_page
+    digests = (1..25).map { |i| Digest::SHA512.hexdigest(i.to_s) }
+    get ROOT, params: {per_page: "1000"}
+    post "#{ROOT}/page-links/plan", params: {digests: digests, keeper_rule: "shortest"}
+    assert_response :bad_request
+    post "#{ROOT}/queue-links", params: {digests: digests}
+    assert_response :bad_request
+    post "#{ROOT}/page-links/keep", params: {groups: digests.to_h { |digest| [digest, "0" * 64] }}
+    assert_response :bad_request
+  end
+
   def test_a_slow_scan_returns_a_cursor_that_finishes_the_queue
     pending = (1..60).map { |i| duplicate("a/#{i}.stl", "b/#{i}.stl", content: "x" * i, warnings: false) }
     pending.drop(1).each { |files| decide(files, "reviewed") }
