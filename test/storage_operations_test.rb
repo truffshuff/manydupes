@@ -86,6 +86,26 @@ class StorageOperationsTest < Minitest::Test
     refute DuplicateAdjudicator::StoragePreview.all_linked?(copies, libraries)
   end
 
+  def test_remembered_folders_still_reject_symbolic_links
+    preview = DuplicateAdjudicator::StoragePreview
+    outside = @mount.join("Outside", "Sub")
+    outside.mkpath
+    outside.join("Keeper.stl").write("same bytes")
+    sets = @left_path.dirname
+    File.symlink(outside, sets.join("Linked"))
+    File.symlink(@left_path, sets.join("Link.stl"))
+    FileUtils.mkdir_p(sets.join("Real", "Sub"))
+    sets.join("Real", "Sub", "Keeper.stl").write("same bytes")
+    folders = preview::Folders.new
+    {"Sets/Keeper.stl" => true, "Sets/Real/Sub/Keeper.stl" => true, "Sets/Link.stl" => false,
+     "Sets/Linked/Keeper.stl" => false, "../Outside/Sub/Keeper.stl" => false, "Sets/Missing.stl" => false}.each do |path, allowed|
+      copy = Copy.new(Model.new(@library_a), path, 10, "copy")
+      [nil, folders, folders].each do |known|
+        assert_equal allowed, preview.call(copy, @right, folders: known).status == :possible, path
+      end
+    end
+  end
+
   def test_purge_removes_only_the_saved_original_and_can_be_retried
     id = apply
     @store.finish(id, @right, :purge)
@@ -153,7 +173,7 @@ class StorageOperationsTest < Minitest::Test
     failing_store = Class.new(DuplicateAdjudicator::StorageOperations) do
       private
 
-      def write_manifest(batch)
+      def write_manifest(batch, **options)
         raise Errno::ENOSPC if batch["state"] == "linked"
 
         super

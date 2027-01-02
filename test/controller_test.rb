@@ -121,6 +121,30 @@ class ControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  def test_skipping_many_finished_groups_repeats_the_grouping_query_rarely
+    groups = (1..40).map { |i| duplicate("a/#{i}.stl", "b/#{i}.stl", content: "x" * i, warnings: false) }
+    groups.drop(1).each { |files| decide(files, "reviewed") }
+    queries = 0
+    count = ->(*, payload) { queries += 1 if payload[:sql].include?("GROUP BY") }
+    with_constant(Reviews, :SCAN_ROWS, 4) do
+      ActiveSupport::Notifications.subscribed(count, "sql.active_record") { get ROOT }
+    end
+    assert_equal [groups.first.first.digest], queued
+    assert_equal 2, queries
+  end
+
+  def test_linking_several_copies_writes_the_record_list_once
+    files = duplicate(*("a".."e").map { |name| "#{name}/1.stl" })
+    form = plan_links(files)
+    writes = 0
+    spy = Module.new { define_method(:write_index) { |entries| (writes += 1) && super(entries) } }
+    DuplicateAdjudicator::StorageOperations.prepend(spy)
+    submit(form)
+    assert_equal 1, writes
+    index = JSON.parse(SANDBOX.join("duplicates", ".manydupes-index.json").read)
+    assert_equal ["linked"] * 4, index["batches"].values.map { |batch| batch["state"] }
+  end
+
   def test_refill_drops_groups_that_already_share_storage
     files = duplicate("a/1.stl", "b/1.stl", warnings: false)
     File.unlink(files.last.full_path)

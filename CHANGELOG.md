@@ -1,5 +1,12 @@
 # ManyDupes release history
 
+## 0.16.1
+
+- Load **Needs review** much faster once many groups are finished, above all when filtering to a large folder. Skipping finished groups used to repeat a slow query for every 480 of them, and PostgreSQL chose a poor plan for the folder filter.
+- **Review page link plan** no longer competes with the page’s own background checks. They pause during bulk actions and continue afterwards. If no groups have loaded yet, the plan waits for the first ones.
+- Check files for the queue and link plans with fewer lookups, which helps when libraries are on a network share.
+- Linking copies no longer slows down as saved originals build up. The list of records is written once per request instead of twice per copy.
+
 ## 0.16.0
 
 - Choose how many groups to show at once with **Groups per page**: 24, 50, 100, 250, 500, or 1,000. The default is still 24, and each browser remembers its own choice.

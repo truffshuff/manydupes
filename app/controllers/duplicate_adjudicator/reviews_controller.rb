@@ -5,6 +5,7 @@ require "openssl"
 module DuplicateAdjudicator
   class ReviewsController < ::ApplicationController
     SCAN_ROWS = 480
+    MAX_SCAN_ROWS = 48_000
     SCAN_SLICE = 48
     # Most groups to send for one refill. The browser asks again until its page is full.
     REFILL_GROUPS = 240
@@ -658,7 +659,7 @@ module DuplicateAdjudicator
         file = records[copy.id]
         next({copy: copy, status: :blocked, message: "This copy is no longer in the indexed group."}) unless file&.digest == keeper.digest
 
-        pair = StoragePreview.call(keeper, file)
+        pair = StoragePreview.call(keeper, file, folders: folders_checked)
         if pair.status == :same_file
           next({copy: copy, status: :shared, independent: pair.source_path != pair.target_path})
         end
@@ -759,10 +760,12 @@ module DuplicateAdjudicator
       @batch_keeper = @copy_by_id.fetch(keeper.id)
       records = inventory.records(copies, digest: @digest)
       @batch_results = []
-      copies.each do |copy|
-        break if @batch_results.any? && monotonic_time >= deadline
+      storage_operations.index_together do
+        copies.each do |copy|
+          break if @batch_results.any? && monotonic_time >= deadline
 
-        @batch_results << link_batch_member(keeper, copy, records[copy.id], fingerprints, acknowledge: acknowledge)
+          @batch_results << link_batch_member(keeper, copy, records[copy.id], fingerprints, acknowledge: acknowledge)
+        end
       end
       load_warning_counts
       if acknowledge
@@ -1123,10 +1126,11 @@ module DuplicateAdjudicator
       later = later_digests
       found = []
       cursor = after
+      limit = SCAN_ROWS
       loop do
-        rows = inventory.rows(**queue_filters, after: cursor, sort: @sort, limit: SCAN_ROWS,
+        rows = inventory.rows(**queue_filters, after: cursor, sort: @sort, limit: limit,
           acknowledged: acknowledged_warnings, always: later)
-        rows.each_slice(SCAN_SLICE) do |slice|
+        rows.each_slice((limit > SCAN_ROWS) ? SCAN_SLICE * 10 : SCAN_SLICE) do |slice|
           load_queue_states(slice)
           slice.each do |row|
             next unless needs_review?(row.digest, check_links: check_links)
@@ -1135,9 +1139,13 @@ module DuplicateAdjudicator
             found << row
           end
           cursor = slice.last.cursor(@sort)
-          return [found, cursor] if monotonic_time >= deadline && (rows.size == SCAN_ROWS || slice.last != rows.last)
+          return [found, cursor] if monotonic_time >= deadline && (rows.size == limit || slice.last != rows.last)
         end
-        return [found, nil] if rows.size < SCAN_ROWS
+        return [found, nil] if rows.size < limit
+
+        # Every query groups all matching files again, whatever its limit. Ask for the rest at once
+        # when many finished groups come first.
+        limit = MAX_SCAN_ROWS
       end
     end
 
@@ -1197,7 +1205,12 @@ module DuplicateAdjudicator
     end
 
     def queue_group_linked?(snapshot)
-      snapshot.path_counts.size > 1 && StoragePreview.all_linked?(snapshot.copies, libraries_by_id, distinct_paths: true)
+      snapshot.path_counts.size > 1 && StoragePreview.all_linked?(snapshot.copies, libraries_by_id, distinct_paths: true, folders: folders_checked)
+    end
+
+    # For showing plans and the queue. Actions that change files check every folder again.
+    def folders_checked
+      @folders_checked ||= StoragePreview::Folders.new
     end
 
     def libraries_by_id

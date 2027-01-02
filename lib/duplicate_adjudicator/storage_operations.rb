@@ -52,7 +52,10 @@ module DuplicateAdjudicator
       raise Error, "Manyfold cannot access the configured restore folder’s parent inside the container."
     end
 
-    def plan(left, right, pair: StoragePreview.call(left, right))
+    # Pass pair to show a plan for one of many copies. The restore folder is then checked once for all of them.
+    def plan(left, right, pair: nil)
+      restore = pair ? (@shown_restore_folder ||= restore_folder) : restore_folder
+      pair ||= StoragePreview.call(left, right)
       unless pair.status == :possible
         raise Error, StoragePreview::ISSUES.fetch(pair.status, "Both records already share the same stored file.")
       end
@@ -62,8 +65,7 @@ module DuplicateAdjudicator
         raise Error, "Both copies must be inside the restore folder’s parent bind mount."
       end
 
-      directory = @root.exist? ? safe_directory(@root) : @mount
-      unless directory.writable? && pair.target_path.dirname.writable? && directory.stat.dev == pair.target.dev
+      unless restore[:writable] && pair.target_path.dirname.writable? && restore[:device] == pair.target.dev
         raise Error, "The restore folder and duplicate’s directory must be writable on the same filesystem."
       end
 
@@ -104,7 +106,7 @@ module DuplicateAdjudicator
         batch_directory = @root.join(id)
         make_directory(batch_directory)
         begin
-          write_manifest(batch)
+          write_manifest(batch, index: false)
           backup = backup_path(batch)
           make_backup_directories(batch_directory, backup.dirname)
           assert_unchanged!(pair.target_path, pair.target, links: 1)
@@ -115,7 +117,10 @@ module DuplicateAdjudicator
 
           replace_with_link(pair.source_path, pair.target_path, linking: pair.source, replacing: pair.target)
           assert_unchanged!(backup, pair.target)
-          write_manifest(batch.merge("state" => "linked"))
+          linked = batch.merge("state" => "linked")
+          write_manifest(linked, index: false)
+          # Listing a record that is missing from the index reads it from disk, so the index can wait.
+          @unindexed ? @unindexed[id] = linked : index_manifest(linked)
         rescue Error, SystemCallError
           # If the copy was not replaced, the record holds nothing that is not still in the library.
           backup_saved = false if discard_record(batch)
@@ -141,6 +146,17 @@ module DuplicateAdjudicator
 
     def apply_batch_member(left, right, digest:, fingerprint:, warnings:)
       apply(left, right, digest: digest, fingerprint: fingerprint, warnings: warnings, batch_member: true)
+    end
+
+    # Adds the records of every copy linked in the block to the index at once. Writing the index
+    # after each copy takes longer the more records there are.
+    def index_together
+      @unindexed = {}
+      yield
+    ensure
+      added = @unindexed
+      @unindexed = nil
+      remember(added, []) if added.any?
     end
 
     def independent_plan(left, right)
@@ -364,6 +380,11 @@ module DuplicateAdjudicator
 
     private
 
+    def restore_folder
+      directory = @root.exist? ? safe_directory(@root) : @mount
+      {writable: directory.writable?, device: directory.stat.dev}
+    end
+
     def remove_record(id)
       directory = safe_directory(@root.join(id))
       files, folders = [], []
@@ -381,7 +402,8 @@ module DuplicateAdjudicator
       files.each { |path| File.unlink(path) }
       folders.reverse_each { |path| Dir.rmdir(path) }
       sync_directory(@root)
-      write_index(read_index.except(id))
+      index = read_index
+      write_index(index.except(id)) if index.key?(id)
     end
 
     # Callers hold the lock.
@@ -451,7 +473,7 @@ module DuplicateAdjudicator
       with_lock(create: false) do
         removed = removed.reject { |id| @root.join(id).exist? }
         index = read_index
-        added.each { |id, batch| index[id] ||= batch }
+        added.each { |id, batch| index[id] = batch if [nil, "pending"].include?(index.dig(id, "state")) }
         write_index(index.except(*removed))
       end
     rescue Error, SystemCallError
@@ -675,9 +697,7 @@ module DuplicateAdjudicator
     def valid_relative?(value)
       return false unless value.is_a?(String) && !value.empty? && !value.include?("\0")
 
-      path = Pathname.new(value)
-      !path.absolute? && path != Pathname.new(".") && path == path.cleanpath &&
-        path.each_filename.none? { |part| part == ".." }
+      value.split("/", -1).none? { |part| ["", ".", ".."].include?(part) }
     end
 
     def inside?(path, directory)

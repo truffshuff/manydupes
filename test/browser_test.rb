@@ -88,6 +88,48 @@ class BrowserTest < Minitest::Test
     assert_equal 20, Problem.count
   end
 
+  def test_reviewing_a_page_pauses_the_background_link_check
+    30.times { |i| duplicate("a/#{i}.stl", "bb/#{i}.stl", content: "x" * (i + 1)) }
+    visit "#{ROOT}?per_page=50"
+    assert_selector ".da-group[data-link-checked]", count: 30
+    execute_script(<<~JS)
+      for (const row of document.querySelectorAll("[data-review-digest]")) delete row.dataset.linkChecked;
+      const original = window.fetch;
+      window.requests = [];
+      window.fetch = (url, options) => {
+        window.requests.push(String(url).match(/queue-links|plan/)?.[0]);
+        return original(url, options);
+      };
+    JS
+    click_button "Review page link plan"
+    assert_text "Checked 30 groups. 30 groups can link copies."
+    assert_selector ".da-group[data-link-checked]", count: 30
+    assert_equal %w[plan plan queue-links queue-links], evaluate_script("window.requests").compact
+  end
+
+  def test_reviewing_before_any_group_has_loaded_waits_for_them
+    groups = (1..60).map { |i| duplicate("a/#{i}.stl", "bb/#{i}.stl", content: "x" * i, warnings: false) }
+    store = DuplicateAdjudicator::ReviewStore.new(ENV.fetch("DUPLICATE_ADJUDICATOR_REVIEW_ROOT"), 1)
+    index = DuplicateAdjudicator::Index.new(ModelFile.joins(:model))
+    groups.drop(1).each do |files|
+      digest = files.first.digest
+      store.update(digest, index.snapshot(digest).fingerprint) { |state| state["decision"] = {"type" => "reviewed"} }
+    end
+    previous = Reviews.first_scan_seconds
+    Reviews.first_scan_seconds = 0
+    gate = Queue.new
+    Reviews.before_action(-> { gate.pop if params[:refill] }, only: :index)
+    visit ROOT
+    assert_no_selector ".da-group"
+    click_button "Review page link plan"
+    assert_text "Waiting for the first groups to load"
+    gate.close
+    assert_text "Checked 1 group. 1 group can link copies."
+  ensure
+    gate&.close
+    Reviews.first_scan_seconds = previous if previous
+  end
+
   def test_reports_what_finished_when_a_large_page_stops_partway
     30.times { |i| duplicate("a/#{i}.stl", "b/#{i}.stl", content: "x" * (i + 1)) }
     visit "#{ROOT}?per_page=50"

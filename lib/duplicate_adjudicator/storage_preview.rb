@@ -15,11 +15,37 @@ module DuplicateAdjudicator
 
     Result = Struct.new(:status, :bytes, :source_path, :target_path, :source, :target)
 
-    def self.call(left, right)
+    # Remembers which folders hold no symbolic links, so checking many files does not look up every parent
+    # folder again for each one. Use one only to show what could be done, never while changing files.
+    class Folders
+      def initialize
+        @roots = {}
+        @real = {}
+      end
+
+      def root(path)
+        @roots[path] ||= Pathname.new(path).realpath.tap { |root| @real[root.to_s] = true }
+      end
+
+      # The same answer as path.realpath == path for a file below root.
+      def real_file?(path)
+        real?(path.dirname) && !path.lstat.symlink?
+      end
+
+      private
+
+      def real?(folder)
+        @real.fetch(folder.to_s) do |key|
+          @real[key] = real?(folder.dirname) && folder.lstat.directory?
+        end
+      end
+    end
+
+    def self.call(left, right, folders: nil)
       libraries = [left.model.library, right.model.library]
       return Result.new(status: :nonlocal) unless libraries.all? { |library| library.storage_service == "filesystem" }
 
-      source_path, target_path = [left, right].map { |file| indexed_path(file) }
+      source_path, target_path = [left, right].map { |file| indexed_path(file, folders: folders) }
       return Result.new(status: :unavailable) unless source_path && target_path
 
       source, replica = [source_path, target_path].map(&:lstat)
@@ -41,16 +67,15 @@ module DuplicateAdjudicator
       Result.new(status: :unavailable)
     end
 
-    def self.all_linked?(copies, libraries, distinct_paths: false)
+    def self.all_linked?(copies, libraries, distinct_paths: false, folders: Folders.new)
       return false if copies.size < 2
 
       inode = nil
       first_path = nil
       different_path = false
-      roots = {}
       linked = copies.all? do |copy|
         library = libraries[copy.library_id]
-        path = resolve_path(library, File.join(copy.path, copy.filename), roots)
+        path = resolve_path(library, File.join(copy.path, copy.filename), folders)
         stat = path&.lstat
         next false unless stat&.file? && stat.size == copy.size
         next false if distinct_paths && stat.nlink < 2
@@ -66,20 +91,22 @@ module DuplicateAdjudicator
       false
     end
 
-    def self.indexed_path(file)
-      path = resolve_path(file.model.library, file.path_within_library)
+    def self.indexed_path(file, folders: nil)
+      path = resolve_path(file.model.library, file.path_within_library, folders)
       path if path&.lstat&.file?
     end
 
-    def self.resolve_path(library, indexed, roots = {})
+    def self.resolve_path(library, indexed, folders = nil)
       return unless library&.storage_service == "filesystem"
 
       relative = Pathname.new(indexed)
       return if relative.absolute? || relative.each_filename.any? { |part| part == ".." }
 
-      root = roots[library.path] ||= Pathname.new(library.path).realpath
+      root = folders ? folders.root(library.path) : Pathname.new(library.path).realpath
       path = root.join(relative).cleanpath
-      path if path != root && path.realpath == path
+      return if path == root
+
+      path if folders ? folders.real_file?(path) : path.realpath == path
     end
     private_class_method :resolve_path
   end

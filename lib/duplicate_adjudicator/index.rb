@@ -145,9 +145,7 @@ module DuplicateAdjudicator
       seeds = @candidates
       seeds = seeds.where(models: {library_id: library_id}) if library_id
       if folder
-        prefix = "#{folder}/"
-        seeds = seeds.where("models.path = :folder OR SUBSTR(models.path, 1, :length) = :prefix",
-          folder: folder, length: prefix.length, prefix: prefix)
+        seeds = in_folder(seeds, folder)
       end
       if search.present?
         literal = ::ModelFile.sanitize_sql_like(search.downcase, "!")
@@ -158,6 +156,19 @@ module DuplicateAdjudicator
       end
       seeds = with_type(seeds, type) if type
       @candidates.where(digest: seeds.select(:digest))
+    end
+
+    # PostgreSQL can estimate how many paths match LIKE, but not SUBSTR. Without that estimate it picks a plan
+    # that takes several times longer for a large folder. LIKE ignores case in other databases.
+    def in_folder(files, folder)
+      prefix = "#{folder}/"
+      if ::ModelFile.connection_db_config.adapter.start_with?("postg")
+        files.where("models.path = :folder OR models.path LIKE :prefix ESCAPE '!'",
+          folder: folder, prefix: "#{::ModelFile.sanitize_sql_like(prefix, "!")}%")
+      else
+        files.where("models.path = :folder OR SUBSTR(models.path, 1, :length) = :prefix",
+          folder: folder, length: prefix.length, prefix: prefix)
+      end
     end
 
     def with_type(files, type)

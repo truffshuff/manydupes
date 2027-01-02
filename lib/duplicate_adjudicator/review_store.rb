@@ -16,10 +16,8 @@ module DuplicateAdjudicator
     end
 
     def read(digest)
-      return unless @account.directory?
+      return unless account_ready?
 
-      checked_directory(@root)
-      checked_directory(@account)
       File.open(record_path(digest), File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
         raise Error unless file.stat.file?
 
@@ -66,6 +64,16 @@ module DuplicateAdjudicator
     end
 
     private
+
+    # The queue reads thousands of reviews in one request, so the folders are checked once.
+    def account_ready?
+      return true if @account_ready
+      return false unless @account.directory?
+
+      checked_directory(@root)
+      checked_directory(@account)
+      @account_ready = true
+    end
 
     def with_lock
       make_directory(@root)
