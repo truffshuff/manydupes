@@ -14,6 +14,14 @@
     <% if @backup_error %>
       <p class="da-note" role="alert"><%= @backup_error %></p>
     <% end %>
+    <% if @backups_read %>
+      <section class="da-panel da-section" data-backups-reading>
+        <h2><%= t("manydupes.backups.reading.title") %></h2>
+        <p role="status"><%= t("manydupes.backups.reading.progress", read: number_with_delimiter(@backups_read.first), total: number_with_delimiter(@backups_read.last)) %></p>
+        <p class="da-muted"><%= t("manydupes.backups.reading.help") %></p>
+        <%= link_to t("manydupes.backups.reading.continue"), request.fullpath, class: "da-button" %>
+      </section>
+    <% else %>
     <nav class="da-review-views" aria-label="<%= t("manydupes.backups.views") %>">
       <% @backup_counts.each do |view, count| %>
         <%= link_to "#{t("manydupes.backups.#{view}")} (#{number_with_delimiter(count)})", backups_url(view: view),
@@ -28,10 +36,28 @@
       <%= submit_tag t("manydupes.backups.apply"), name: nil, class: "da-button" %>
     <% end %>
 
+    <% end %>
+
+    <% unless SiteSettings.demo_mode_enabled? %>
+      <section class="da-panel da-section" data-purge-run="<%= @purge_run&.id %>" data-status-url="<%= purge_run_url("status") %>"
+          data-start-url="<%= purge_run_url("start") %>" data-resume-url="<%= purge_run_url("resume") %>" data-stop-url="<%= purge_run_url("stop") %>"
+          data-purge-title="<%= t("manydupes.purge_run.purge") %>" data-clear-title="<%= t("manydupes.purge_run.clear") %>"
+          data-csrf="<%= form_authenticity_token %>" hidden>
+        <h2 data-purge-run-title></h2>
+        <p data-purge-run-status role="status"></p>
+        <p class="da-muted" data-purge-run-note><%= t("manydupes.purge_run.note") %></p>
+        <ul class="da-batch-results" data-purge-errors hidden></ul>
+        <div class="da-actions">
+          <button type="button" class="da-button" data-purge-run-stop hidden><%= t("manydupes.purge_run.stop") %></button>
+          <button type="button" class="da-button da-primary" data-purge-run-resume hidden><%= t("manydupes.purge_run.resume") %></button>
+        </div>
+      </section>
+    <% end %>
+
     <% if @purge_choices.present? && !SiteSettings.demo_mode_enabled? %>
       <% bulk = "manydupes.backups.#{@bulk_action}" %>
       <form class="da-panel da-section" data-purge-form data-purge-choices="<%= @purge_choices.to_json %>" data-mode="<%= @bulk_action %>"
-          data-purge-url="<%= backup_action_url("ID", @bulk_action) %>" data-csrf="<%= form_authenticity_token %>" hidden>
+          hidden>
         <h2><%= t("#{bulk}.title") %></h2>
         <p class="da-muted"><%= t("#{bulk}.help") %></p>
         <div class="da-actions">
@@ -45,7 +71,6 @@
           <button class="da-button<%= " da-danger" if @bulk_action == "purge" %>" type="submit" disabled><%= t("#{bulk}.button") %></button>
           <span class="da-muted" data-purge-status role="status"></span>
         </div>
-        <ul class="da-batch-results" data-purge-errors hidden></ul>
       </form>
     <% end %>
 
@@ -67,7 +92,7 @@
       </section>
     <% end %>
 
-    <% if @batches.empty? && !@backup_error %>
+    <% if @batches.empty? && !@backup_error && !@backups_read %>
       <p class="da-muted"><%= t(@backup_age ? "manydupes.backups.empty_age" : "manydupes.backups.empty_#{@backup_view}") %></p>
     <% end %>
     <% @batches.each do |batch| %>

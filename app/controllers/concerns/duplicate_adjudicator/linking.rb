@@ -150,6 +150,11 @@ module DuplicateAdjudicator
       policy_scope(::Model).local.where(library_id: @libraries.map(&:id)).reorder(nil)
     end
 
+    # The library file that a saved original belongs to.
+    def backup_file(batch)
+      policy_scope(::ModelFile).where(model_id: visible_models.select(:id)).find_by(public_id: batch.fetch("target_file"))
+    end
+
     def inventory
       @inventory ||= Index.new(policy_scope(::ModelFile).joins(:model).where(model_id: visible_models.select(:id)))
     end

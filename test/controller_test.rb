@@ -563,6 +563,101 @@ class ControllerTest < ActionDispatch::IntegrationTest
     assert_equal 1, SANDBOX.glob("duplicates/*/files/**/*.stl").size
   end
 
+  def test_purging_in_the_background_goes_on_after_signing_out_and_keeps_changed_files
+    files = duplicate("a/1.stl", "b/1.stl", "c/1.stl", "d/1.stl")
+    ids = link_all(files)
+    restored, damaged, *purged = ids
+    SANDBOX.join("duplicates", damaged, "files").glob("**/*.stl").first.write("damaged")
+    run = start_purge(ids)
+    assert_equal ["waiting", 3], purge_status(run).values_at("state", "records")
+    get "#{ROOT}/backups"
+    assert_select "[data-purge-run='#{run}']"
+
+    # Restoring an original after it was chosen keeps it.
+    post "#{ROOT}/backups/#{restored}/restore", params: {confirm: "1"}
+    ApplicationController.user = nil
+    get "#{ROOT}/purges/status", params: {run: run}
+    assert_response :unauthorized
+    perform_enqueued_jobs
+    ApplicationController.user = User.new(1)
+    status = purge_status(run)
+    assert_equal ["finished", 3, 3], status.values_at("state", "done", "copies_done")
+    errors, done = status["results"].partition { |result| result["error"] }
+    assert_equal [restored, damaged].sort, errors.map { |result| result["id"] }.sort
+    assert_match(/1\.stl\z/, errors.first["name"])
+    assert_equal purged, done.map { |result| result["id"] }
+    assert_equal 1, SANDBOX.glob("duplicates/*/files/**/*.stl").size
+    get "#{ROOT}/backups"
+    assert_select "[data-purge-run='']"
+    assert_select "[aria-current=page]", "Waiting to be purged (1)"
+  end
+
+  def test_an_interrupted_purge_continues_and_updates_the_list
+    files = duplicate("a/1.stl", "b/1.stl", "c/1.stl", "d/1.stl")
+    ids = link_all(files)
+    run = start_purge(ids)
+    clear_enqueued_jobs
+    record = DuplicateAdjudicator::PurgeRun.find(DuplicateAdjudicator::ReviewStore.default(1).folder, run)
+    record.record({"id" => ids[0], "name" => "first", "error" => "from before"})
+    # The worker was killed after it deleted this original, and before it saved that.
+    SANDBOX.join("duplicates", ids[1], "files").glob("**/*.stl").first.delete
+    record.write("beat", 1)
+    old = Time.now - 300
+    File.utime(old, old, record.path.join("beat"))
+    assert_equal "interrupted", purge_status(run)["state"]
+    post "#{ROOT}/purges/resume", params: {run: run}, as: :json
+    perform_enqueued_jobs
+    status = purge_status(run)
+    assert_equal ["finished", 3], status.values_at("state", "done")
+    assert_equal [ids[0]], status["results"].select { |result| result["error"] }.map { |result| result["id"] }
+    index = JSON.parse(SANDBOX.join("duplicates", ".manydupes-index.json").read)["batches"]
+    assert_equal %w[linked purged purged], ids.map { |id| index[id]["state"] }
+    assert_equal "purged", JSON.parse(SANDBOX.join("duplicates", ids[1], "manifest.json").read)["state"]
+  end
+
+  def test_background_purging_writes_the_record_list_once_and_can_be_stopped
+    files = duplicate(*("a".."e").map { |name| "#{name}/1.stl" })
+    ids = link_all(files)
+    run = start_purge(ids)
+    post "#{ROOT}/purges/start", params: {ids: ids, mode: "purge", confirm: "1"}, as: :json
+    assert_response :conflict
+    post "#{ROOT}/purges/stop", params: {run: run}, as: :json
+    assert_response :no_content
+    perform_enqueued_jobs
+    assert_equal ["stopped", 0], purge_status(run).values_at("state", "done")
+    assert_equal 4, SANDBOX.glob("duplicates/*/files/**/*.stl").size
+
+    writes = 0
+    spy = Module.new { define_method(:write_index) { |entries| (writes += 1) && super(entries) } }
+    DuplicateAdjudicator::StorageOperations.prepend(spy)
+    start_purge(ids)
+    perform_enqueued_jobs
+    assert_equal 1, writes
+    assert_empty SANDBOX.glob("duplicates/*/files/**/*.stl")
+  end
+
+  def test_background_purging_needs_a_valid_selection_and_an_administrator
+    id = link_all(duplicate("a/1.stl", "b/1.stl")).first
+    valid = {ids: [id], mode: "purge", confirm: "1"}
+    [{ids: []}, {ids: ["../x"]}, {ids: id}, {mode: "restore"}, {confirm: "0"}].each do |change|
+      post "#{ROOT}/purges/start", params: valid.merge(change), as: :json
+      assert_response :bad_request
+    end
+    run = start_purge([id])
+    ApplicationController.user = User.new(2)
+    get "#{ROOT}/purges/status", params: {run: run}
+    assert_response :not_found
+    ApplicationController.user = User.new(2, admin: false)
+    post "#{ROOT}/purges/start", params: valid, as: :json
+    assert_response :unauthorized
+    ApplicationController.user = User.new(1)
+    SiteSettings.demo = true
+    post "#{ROOT}/purges/start", params: valid, as: :json
+    assert_response :forbidden
+    perform_enqueued_jobs
+    assert_equal 1, SANDBOX.glob("duplicates/*/files/**/*.stl").size
+  end
+
   def test_restore_returns_to_the_same_view_and_reopens_the_warning
     files = duplicate("a/1.stl", "b/1.stl")
     id = link_all(files).first
@@ -685,6 +780,18 @@ class ControllerTest < ActionDispatch::IntegrationTest
     post "#{ROOT}/page-links/start", params: {groups: groups, confirm: "1", acknowledge: "1"}, as: :json
     assert_response :success
     response.parsed_body["run"]
+  end
+
+  def start_purge(ids, mode: "purge")
+    post "#{ROOT}/purges/start", params: {ids: ids, mode: mode, confirm: "1"}, as: :json
+    assert_response :success
+    response.parsed_body["run"]
+  end
+
+  def purge_status(run)
+    get "#{ROOT}/purges/status", params: {run: run}
+    assert_response :success
+    response.parsed_body
   end
 
   def link_status(run)

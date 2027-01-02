@@ -1,5 +1,16 @@
 # ManyDupes release history
 
+## 0.18.1
+
+- **Saved originals** no longer hangs when its list of records is missing or incomplete. It read every record from the storage one at a time before showing anything, and started over on each visit if a purge or link was running. It now reads eight at a time, shows how far it is, and goes on from there.
+- Check the records on the page side by side, and spend less time looking for unfinished links before showing it.
+
+## 0.18.0
+
+- **Purge selected** and **Clear selected** now run on the server, in Manyfold's background worker. You can lock your computer, close the page, or be signed out, and they carry on. Open **Saved originals** again to see the progress or results. Use **Stop** to end after the current record. If the worker restarts, it picks up where it left off. Restart all of Manyfold's services after installing this version, including its workers.
+- Each saved original is still checked before it is deleted, and kept if anything has changed.
+- Purging no longer rewrites the list of records after each one, and a purge that was cut off no longer leaves its record under **Waiting to be purged**.
+
 ## 0.17.2
 
 - Count linked groups saved with **Review later** in the header total again. Version 0.17.1 left them out, although they stayed in the queue.

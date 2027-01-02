@@ -31,7 +31,33 @@ module DuplicateAdjudicator
     # How long to wait for another disk operation to finish.
     LOCK_SECONDS = 5
 
+    # Reading many small files on a network share is mostly waiting, so several are read at once.
+    READERS = 8
+    # Records read from the share that could not be added to the index yet, because another operation held
+    # the lock. Later listings in this process start from these. An index entry always comes first.
+    UNLISTED_LIFETIME = 300
+    @unlisted = {}
+    @unlisted_lock = Mutex.new
+
+    class << self
+      def unlisted(root, ids)
+        oldest = Process.clock_gettime(Process::CLOCK_MONOTONIC) - UNLISTED_LIFETIME
+        @unlisted_lock.synchronize do
+          known = @unlisted[root.to_s] || {}
+          known.select! { |id, (_, read_at)| ids.include?(id) && read_at > oldest }
+          known.transform_values(&:first)
+        end
+      end
+
+      def keep_unlisted(root, records)
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        @unlisted_lock.synchronize { (@unlisted[root.to_s] ||= {}).merge!(records.transform_values { |batch| [batch, now] }) }
+      end
+    end
+
     attr_reader :root
+    # How many records the last listing had no time to read.
+    attr_reader :unread
     attr_writer :lock_seconds
 
     def initialize(libraries, root: ENV.fetch("DUPLICATE_ADJUDICATOR_BACKUP_ROOT", DEFAULT_ROOT))
@@ -122,10 +148,7 @@ module DuplicateAdjudicator
 
           replace_with_link(pair.source_path, pair.target_path, linking: pair.source, replacing: pair.target)
           assert_unchanged!(backup, pair.target)
-          linked = batch.merge("state" => "linked")
-          write_manifest(linked, index: false)
-          # Listing a record that is missing from the index reads it from disk, so the index can wait.
-          @unindexed ? @unindexed[id] = linked : index_manifest(linked)
+          write_manifest(batch.merge("state" => "linked"))
         rescue Error, SystemCallError
           # If the copy was not replaced, the record holds nothing that is not still in the library.
           backup_saved = false if discard_record(batch)
@@ -153,8 +176,8 @@ module DuplicateAdjudicator
       apply(left, right, digest: digest, fingerprint: fingerprint, warnings: warnings, batch_member: true)
     end
 
-    # Adds the records of every copy linked in the block to the index at once. Writing the index
-    # after each copy takes longer the more records there are.
+    # Updates the index once for every record written in the block. Writing it after each one takes longer
+    # the more records there are.
     def index_together
       return yield if @unindexed
 
@@ -164,7 +187,7 @@ module DuplicateAdjudicator
       ensure
         added = @unindexed
         @unindexed = nil
-        remember(added, []) if added.any?
+        remember(added, [], wait: @lock_seconds || LOCK_SECONDS) if added.any?
       end
     end
 
@@ -243,19 +266,32 @@ module DuplicateAdjudicator
     end
 
     # Restore records, newest first, as last written. Use state for what is on disk now.
-    def batches
+    # With seconds, records missing from the index are read for that long. See unread for how many are left.
+    def batches(seconds: nil)
+      @unread = 0
       return [] unless @root.exist?
 
       safe_directory(@root)
       ids = Dir.children(@root).select { |name| ID.match?(name) }
       indexed = read_index
-      found = ids.to_h { |id| [id, indexed[id] || listed_batch(id)] }.compact
-      added = found.except(*indexed.keys)
+      missing = ids.reject { |id| indexed.key?(id) }
+      read = self.class.unlisted(@root, missing.to_set)
+      unread = missing.reject { |id| read.key?(id) }
+      fresh = side_by_side(unread, seconds: seconds) { |id| listed_batch(id) }
+      self.class.keep_unlisted(@root, fresh)
+      @unread = unread.size - fresh.size
+      added = read.merge(fresh).compact
+      found = indexed.slice(*ids).merge(added)
       removed = indexed.keys - ids
       remember(added, removed) if added.any? || removed.any?
       found.values.sort_by { |batch| [batch["created_at"], batch["id"]] }.reverse
     rescue SystemCallError
       raise Error, "Manyfold could not list the restore folder."
+    end
+
+    # What is on disk now for several records, by id.
+    def states(batches)
+      side_by_side(batches) { |batch| state(batch) }.transform_keys { |batch| batch.fetch("id") }
     end
 
     # Space recorded when each waiting original was linked. Purging can release up to this much.
@@ -324,7 +360,11 @@ module DuplicateAdjudicator
         raise Error, "This restore record is unavailable." unless batch
 
         state = state(batch)
-        return batch if (action == :restore && state == "restored") || (action == :purge && state == "purged")
+        if (action == :restore && state == "restored") || (action == :purge && state == "purged")
+          # An earlier attempt may have stopped before it saved this.
+          (batch["state"] == state) ? index_manifest(batch) : write_manifest(batch.merge("state" => state))
+          return batch
+        end
 
         original_in_place = %w[original_in_place not_replaced].include?(state)
         can_finish = %w[linked detached].include?(state) || (action == :restore && original_in_place)
@@ -406,8 +446,13 @@ module DuplicateAdjudicator
     def settle(batches, seconds: 10)
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
       settled = {}
+      # Look for finished links first, so the lock is not held while checking records that cannot be settled.
+      # In a random order, so those do not use up the time on every visit.
+      found = side_by_side(batches.shuffle, seconds: seconds) { |batch| state(batch) }.select { |_, now| now == "linked" }.keys
+      return [] if found.empty?
+
       with_lock(create: false, wait: 0) do
-        batches.each do |listed|
+        found.each do |listed|
           break if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
 
           batch = read(listed.fetch("id"))
@@ -425,6 +470,24 @@ module DuplicateAdjudicator
     end
 
     private
+
+    # The block's result for each item, by item. Items not started in time are left out.
+    def side_by_side(items, seconds: nil)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds if seconds
+      waiting = Queue.new(items).close
+      workers = Array.new([READERS, items.size].min) do
+        Thread.new do
+          Thread.current.report_on_exception = false
+          done = {}
+          until deadline && Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+            item = waiting.pop or break
+            done[item] = yield(item)
+          end
+          done
+        end
+      end
+      workers.map(&:value).reduce({}, :merge)
+    end
 
     def restore_folder
       directory = @root.exist? ? safe_directory(@root) : @mount
@@ -514,12 +577,15 @@ module DuplicateAdjudicator
       {}
     end
 
-    # Add records found on disk. A record written meanwhile keeps its newer entry.
-    def remember(added, removed)
-      with_lock(create: false, wait: 0) do
+    # How far a record has come. An entry in the index is only replaced by a later state.
+    PROGRESS = {nil => 0, "pending" => 1, "linked" => 2, "detached" => 2, "restored" => 3, "purged" => 3}.freeze
+
+    # Add or update records. A record written meanwhile keeps its newer entry.
+    def remember(added, removed, wait: 0)
+      with_lock(create: false, wait: wait) do
         removed = removed.reject { |id| @root.join(id).exist? }
         index = read_index
-        added.each { |id, batch| index[id] = batch if [nil, "pending"].include?(index.dig(id, "state")) }
+        added.each { |id, batch| index[id] = batch if PROGRESS[batch["state"]] > PROGRESS[index.dig(id, "state")] }
         write_index(index.except(*removed))
       end
     rescue Error, SystemCallError
@@ -539,6 +605,8 @@ module DuplicateAdjudicator
     end
 
     def index_manifest(batch)
+      return @unindexed[batch.fetch("id")] = batch if @unindexed
+
       write_index(read_index.merge(batch.fetch("id") => batch))
     rescue SystemCallError
       # Without the index, the next listing reads every record again.

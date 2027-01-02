@@ -22,6 +22,9 @@ module DuplicateAdjudicator
       "finished" => %w[restored purged]
     }.freeze
     BACKUP_AGES = [7, 30, 90].freeze
+    MAX_PURGE = 100_000
+    # Time one request may spend reading restore records that are missing from their list.
+    BACKUP_LISTING_SECONDS = 5
     # Time allowed to look at every record in Needs attention for its summary.
     class_attribute :attention_report_seconds, default: 15, instance_writer: false, instance_predicate: false
     ASSETS = {"theme.css" => "text/css", "review.js" => "application/javascript", "backups.js" => "application/javascript"}
@@ -50,7 +53,7 @@ module DuplicateAdjudicator
     helper_method :queue_url, :group_url, :verify_url, :asset_url, :core_routes, :roles_for,
       :native_file_url, :review_namespace, :group_action_url, :backups_url, :backup_action_url, :review_import_url,
       :queue_links_url, :copy_label, :native_duplicate_warnings_url, :native_warning_status, :page_link_url, :folders_url,
-      :summary_url, :thumbnail_url, :queue_label, :backup_time, :reclaimable_bytes
+      :summary_url, :thumbnail_url, :queue_label, :backup_time, :reclaimable_bytes, :purge_run_url
 
     def index
       @title = t("manydupes.name")
@@ -69,7 +72,7 @@ module DuplicateAdjudicator
       end
       return render partial: "queue_refill", layout: false if refill
 
-      @link_run = unseen_link_run unless ::SiteSettings.demo_mode_enabled?
+      @link_run = unseen_run(LinkRun) unless ::SiteSettings.demo_mode_enabled?
     end
 
     def summary
@@ -205,7 +208,7 @@ module DuplicateAdjudicator
       run = LinkRun.start(review_store.folder, groups: plans, acknowledge: params[:acknowledge] == "1")
       return render json: {error: "Copies from another plan are still being linked."}, status: :conflict unless run
 
-      queue_link_run(run)
+      queue_run(run, LinkPageJob)
     rescue ReviewStore::Error, SystemCallError
       render json: {error: "ManyDupes could not save this plan. Check the plugin’s review data folder."}, status: :service_unavailable
     end
@@ -215,17 +218,17 @@ module DuplicateAdjudicator
       authorize ::Library, :index?
       return head :forbidden if ::SiteSettings.demo_mode_enabled?
 
-      run = link_run
+      run = find_run(LinkRun)
       return head :not_found unless run
       return render json: {run: run.id} unless run.state == "interrupted"
 
       run.wait_again
-      queue_link_run(run)
+      queue_run(run, LinkPageJob)
     end
 
     def stop_page_links
       authorize ::Library, :index?
-      run = link_run
+      run = find_run(LinkRun)
       return head :not_found unless run
 
       run.stop
@@ -234,7 +237,7 @@ module DuplicateAdjudicator
 
     def page_link_status
       authorize ::Library, :index?
-      run = link_run
+      run = find_run(LinkRun)
       return head :not_found unless run
 
       status = run.status(from: params[:from].to_s.to_i)
@@ -406,6 +409,54 @@ module DuplicateAdjudicator
 
     def restore_copy
       finish_backup(:restore)
+    end
+
+    # Purges the chosen saved originals, or clears the chosen records, in the background.
+    def start_purge
+      authorize ::Library, :index?
+      return head :forbidden if ::SiteSettings.demo_mode_enabled?
+
+      ids = params[:ids]
+      unless ids.is_a?(Array) && ids.size.between?(1, MAX_PURGE) && %w[purge clear].include?(params[:mode]) &&
+          ids.all? { |id| id.is_a?(String) && StorageOperations::ID.match?(id) } && params[:confirm] == "1"
+        return render json: {error: "Choose the records again."}, status: :bad_request
+      end
+
+      run = PurgeRun.start(review_store.folder, ids: ids.uniq, clear: params[:mode] == "clear")
+      return render json: {error: "Your earlier selection is still being purged or cleared."}, status: :conflict unless run
+
+      queue_run(run, PurgeJob)
+    rescue ReviewStore::Error, SystemCallError
+      render json: {error: "ManyDupes could not save this selection. Check the plugin’s review data folder."}, status: :service_unavailable
+    end
+
+    def resume_purge
+      authorize ::Library, :index?
+      return head :forbidden if ::SiteSettings.demo_mode_enabled?
+
+      run = find_run(PurgeRun)
+      return head :not_found unless run
+      return render json: {run: run.id} unless run.state == "interrupted"
+
+      run.wait_again
+      queue_run(run, PurgeJob)
+    end
+
+    def stop_purge
+      authorize ::Library, :index?
+      run = find_run(PurgeRun)
+      return head :not_found unless run
+
+      run.stop
+      head :no_content
+    end
+
+    def purge_status
+      authorize ::Library, :index?
+      run = find_run(PurgeRun)
+      return head :not_found unless run
+
+      render json: run.status(from: params[:from].to_s.to_i)
     end
 
     def purge_backup
@@ -582,26 +633,26 @@ module DuplicateAdjudicator
 
     private
 
-    def link_run
-      LinkRun.find(review_store.folder, params[:run])
+    def find_run(kind)
+      kind.find(review_store.folder, params[:run])
     rescue ReviewStore::Error
       nil
     end
 
-    # A run to show when the queue opens: one still going, or one that ended while nobody was watching.
-    def unseen_link_run
-      run = LinkRun.latest(review_store.folder)
+    # A run to show when its page opens: one still going, or one that ended while nobody was watching.
+    def unseen_run(kind)
+      run = kind.latest(review_store.folder)
       run if run && !run.seen?
     rescue ReviewStore::Error, SystemCallError
       nil
     end
 
-    def queue_link_run(run)
-      LinkPageJob.perform_later(current_user.id, run.id)
+    def queue_run(run, job)
+      job.perform_later(current_user.id, run.id)
       render json: {run: run.id}
     rescue => error
-      Rails.logger.warn("ManyDupes could not queue linking (#{error.class})")
-      run.finish(error: "Manyfold’s background worker is unavailable, so nothing was linked.")
+      Rails.logger.warn("ManyDupes could not queue a job (#{error.class})")
+      run.finish(error: "Manyfold’s background worker is unavailable, so nothing was changed.")
       render json: {error: "Manyfold’s background worker is unavailable. Check that its worker services are running."},
         status: :service_unavailable
     end
@@ -621,7 +672,10 @@ module DuplicateAdjudicator
     end
 
     def purge_summary
-      bytes = storage_operations.pending_bytes(storage_operations.batches)
+      batches = storage_operations.batches(seconds: BACKUP_LISTING_SECONDS)
+      return if storage_operations.unread.positive?
+
+      bytes = storage_operations.pending_bytes(batches)
       t("manydupes.summary.review_purge", size: helpers.number_to_human_size(bytes)) if bytes.positive?
     rescue StorageOperations::Error
       nil
@@ -820,6 +874,7 @@ module DuplicateAdjudicator
     end
 
     def load_backups
+      @purge_run = unseen_run(PurgeRun) unless ::SiteSettings.demo_mode_enabled?
       @title = t("manydupes.backups.title")
       @backup_view = BACKUP_VIEWS.key?(params[:view]) ? params[:view] : "pending"
       @backup_age = params[:age].to_i if BACKUP_AGES.include?(params[:age].to_s.to_i)
@@ -827,11 +882,17 @@ module DuplicateAdjudicator
       @batches = []
       @libraries = policy_scope(::Library).to_a
       @restore_root = storage_operations.root
-      batches = storage_operations.batches
+      batches = storage_operations.batches(seconds: BACKUP_LISTING_SECONDS)
+      if storage_operations.unread.positive?
+        # The page loads itself again and goes on from here.
+        @backups_read = [batches.size, batches.size + storage_operations.unread]
+        return
+      end
+
       # Records from links that finished but were not marked linked. Earlier versions left these
       # behind, and the share's device number may have changed since.
       unfinished = batches.select { |batch| batch["state"] == "pending" }
-      if unfinished.any? && !::SiteSettings.demo_mode_enabled? && storage_operations.settle(unfinished).any?
+      if unfinished.any? && !::SiteSettings.demo_mode_enabled? && storage_operations.settle(unfinished, seconds: 3).any?
         batches = storage_operations.batches
       end
       @pending_bytes = storage_operations.pending_bytes(batches)
@@ -856,7 +917,7 @@ module DuplicateAdjudicator
       page = record ? matching.index { |batch| batch["id"] == record } / BACKUPS_PER_PAGE + 1 : params[:page].to_s.to_i
       @backup_page = page.clamp(1, @backup_pages)
       @batches = matching.slice((@backup_page - 1) * BACKUPS_PER_PAGE, BACKUPS_PER_PAGE) || []
-      @backup_states = @batches.to_h { |batch| [batch.fetch("id"), storage_operations.state(batch)] }
+      @backup_states = storage_operations.states(@batches)
       load_attention_report(matching) if @backup_view == "attention"
       # Waiting originals can be purged. Records that stopped before saving an original can be cleared.
       @bulk_action = {"pending" => "purge", "attention" => "clear"}[@backup_view]
@@ -912,9 +973,7 @@ module DuplicateAdjudicator
         return redirect_to backups_url(view: params[:view].presence, age: params[:age].presence, page: params[:page].presence), status: :see_other
       end
 
-      file = policy_scope(::ModelFile).where(model_id: policy_scope(::Model).local
-        .where(library_id: @libraries.map(&:id)).reorder(nil).select(:id))
-        .find_by(public_id: batch.fetch("target_file"))
+      file = backup_file(batch)
       already_finished = storage_operations.state(batch) == ((action == :restore) ? "restored" : "purged")
       bytes = reclaimable_bytes(batch)
       begin
@@ -954,6 +1013,10 @@ module DuplicateAdjudicator
     def backups_url(record: nil, **options)
       path = mounted_url("/backups", record: record, **options)
       record ? "#{path}#backup-#{record}" : path
+    end
+
+    def purge_run_url(action)
+      mounted_url("/purges/#{action}")
     end
 
     def backup_action_url(id, action)

@@ -9,6 +9,7 @@ require "duplicate_adjudicator/storage_preview"
 require "duplicate_adjudicator/storage_operations"
 require "duplicate_adjudicator/thumbnail"
 require "duplicate_adjudicator/link_run"
+require "duplicate_adjudicator/purge_run"
 
 module DuplicateAdjudicator
   class Engine < ::Rails::Engine

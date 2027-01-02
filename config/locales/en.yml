@@ -77,8 +77,19 @@ en:
         original: the saved original is the recorded original
         keeper: the saved original is linked to the keeper
         other: the saved original is a different file than recorded
+    purge_run:
+      purge: Purging saved originals
+      clear: Clearing records
+      note: This runs on the server. You can lock your computer, close this page, or be signed out. Open Saved originals again to see the results.
+      stop: Stop
+      resume: Continue
     backups:
       title: Saved originals
+      reading:
+        title: Reading the saved records
+        progress: "%{read} of %{total} read…"
+        help: The list of saved records is incomplete, so ManyDupes is reading each record from your storage. This page updates by itself and opens when it has them all.
+        continue: Continue
       estimate: Up to this much, based on the space each file used when it was linked.
       review_purge: Review and purge saved originals
       views: Saved original status

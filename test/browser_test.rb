@@ -315,6 +315,58 @@ class BrowserTest < Minitest::Test
     assert_equal 1, saved_originals.size
   end
 
+  def test_purging_goes_on_after_leaving_the_page
+    link_through_browser
+    gate = Queue.new
+    purger = Module.new { define_method(:finish) { |records| gate.pop || super(records) } }
+    DuplicateAdjudicator::BackupPurger.prepend(purger)
+    visit "#{ROOT}/backups"
+    check "Select all on this page"
+    check "Permanently delete the selected originals"
+    click_button "Purge selected"
+    assert_text "You can lock your computer"
+    assert_button "Stop"
+    assert_button "Purge selected", disabled: true
+    visit "/problems"
+    gate.close
+    50.times { saved_originals.empty? ? break : sleep(0.1) }
+    assert_empty saved_originals
+    visit "#{ROOT}/backups"
+    assert_text "Purged 3 backups"
+    visit "#{ROOT}/backups"
+    assert_no_text "Purged 3 backups"
+  ensure
+    gate&.close
+  end
+
+  def test_saved_originals_open_by_themselves_when_their_list_is_missing
+    link_through_browser
+    operations = DuplicateAdjudicator::StorageOperations
+    root = operations.new([]).root
+    root.join(".manydupes-index.json").delete
+    slow = true
+    operations.prepend(Module.new { define_method(:listed_batch) { |id| super(id).tap { sleep(1) if slow } } })
+    readers = operations.send(:remove_const, :READERS)
+    operations.const_set(:READERS, 1)
+    seconds = Reviews.send(:remove_const, :BACKUP_LISTING_SECONDS)
+    Reviews.const_set(:BACKUP_LISTING_SECONDS, 0.5)
+    File.open(root.join(".adjudicator.lock"), "r+") do |lock|
+      lock.flock(File::LOCK_EX)
+      visit "#{ROOT}/backups"
+      assert_text "1 of 3 read"
+      assert_no_button "Purge selected"
+      assert_text "Waiting to be purged (3)", wait: 10
+      assert_text "Purge selected"
+    end
+  ensure
+    slow = false
+    {operations => [:READERS, readers], Reviews => [:BACKUP_LISTING_SECONDS, seconds]}.each do |owner, (name, value)|
+      next unless value
+      owner.send(:remove_const, name)
+      owner.const_set(name, value)
+    end
+  end
+
   def test_selects_backups_on_every_page
     link_through_browser
     previous = Reviews.send(:remove_const, :BACKUPS_PER_PAGE)

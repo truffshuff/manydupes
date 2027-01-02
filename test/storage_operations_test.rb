@@ -437,6 +437,47 @@ class StorageOperationsTest < Minitest::Test
     assert_equal "linked", @store.batches.first["state"]
   end
 
+  def test_lists_records_a_part_at_a_time_while_another_operation_holds_the_lock
+    id = apply
+    record = @store.read(id)
+    ids = [id] + Array.new(19) do
+      SecureRandom.uuid.tap do |other|
+        @root.join(other).mkdir(0o700)
+        @root.join(other, "manifest.json").write(JSON.generate(record.merge("id" => other)))
+      end
+    end
+    @root.join(".manydupes-index.json").delete
+    opened = Queue.new
+    listing = lambda do |seconds|
+      store = DuplicateAdjudicator::StorageOperations.new([@library_a, @library_b], root: @root.to_s)
+      store.define_singleton_method(:listed_batch) do |name|
+        opened << name
+        sleep 0.05
+        super(name)
+      end
+      [store.batches(seconds: seconds), store.unread]
+    end
+
+    File.open(@root.join(".adjudicator.lock"), "r+") do |lock|
+      lock.flock(File::LOCK_EX)
+      found, unread = listing.call(0.02)
+      assert_equal 20, found.size + unread
+      assert_operator unread, :>, 0
+      assert_operator found.size, :>, 0
+      found, unread = listing.call(nil)
+      assert_equal [ids.sort, 0], [found.map { |batch| batch["id"] }.sort, unread]
+      listing.call(nil)
+      assert_equal 20, opened.size, "each record is read once"
+      refute @root.join(".manydupes-index.json").exist?
+    end
+    listing.call(nil)
+    assert_equal ids.sort, JSON.parse(@root.join(".manydupes-index.json").read)["batches"].keys.sort
+
+    # The index comes before what was read earlier.
+    assert_equal "purged", @store.finish(id, @right, :purge)["state"]
+    assert_equal "purged", listing.call(nil).first.find { |batch| batch["id"] == id }["state"]
+  end
+
   def test_inspects_what_is_on_disk_for_a_record
     id = apply
     facts = @store.inspect_record(@store.read(id))
