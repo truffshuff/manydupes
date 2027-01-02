@@ -6,7 +6,8 @@
     <div class="da-brand">
       <span class="da-brand-mark" aria-hidden="true"><span></span></span>
       <h1><%= t("manydupes.name") %></h1>
-      <p data-queue-summary data-summary-url="<%= summary_url %>" data-backups-url="<%= backups_url %>" role="status"><%= t("manydupes.queue_description") %></p>
+      <p data-queue-summary data-summary-url="<%= summary_url %>" data-backups-url="<%= backups_url %>"
+        data-loading="<%= t("manydupes.summary.loading") %>" data-failed="<%= t("manydupes.summary.failed") %>" role="status"><%= t("manydupes.queue_description") %></p>
     </div>
     <div class="da-actions da-header-action">
       <%= link_to "Manyfold duplicate warnings", native_duplicate_warnings_url, class: "da-button" %>
@@ -62,6 +63,21 @@
 
     <p class="da-note" data-queue-notice role="status" tabindex="-1" hidden></p>
 
+    <% unless SiteSettings.demo_mode_enabled? %>
+      <section class="da-panel da-section" data-link-run="<%= @link_run&.id %>" data-status-url="<%= page_link_url("status") %>"
+          data-start-url="<%= page_link_url("start") %>" data-resume-url="<%= page_link_url("resume") %>" data-stop-url="<%= page_link_url("stop") %>"
+          data-backups-url="<%= backups_url %>" data-backups-label="<%= t("manydupes.backups.review_purge") %>" hidden>
+        <h2><%= t("manydupes.link_run.title") %></h2>
+        <p data-link-run-status role="status"></p>
+        <p class="da-muted" data-link-run-note><%= t("manydupes.link_run.note") %></p>
+        <ul data-link-run-problems hidden></ul>
+        <div class="da-actions">
+          <button type="button" class="da-button" data-link-run-stop hidden><%= t("manydupes.link_run.stop") %></button>
+          <button type="button" class="da-button da-primary" data-link-run-resume hidden><%= t("manydupes.link_run.resume") %></button>
+        </div>
+      </section>
+    <% end %>
+
     <% if @groups.empty? && !@next_page %>
       <div class="da-panel">
         <h2>No matching groups</h2>
@@ -77,8 +93,7 @@
       </div>
     <% else %>
       <% unless SiteSettings.demo_mode_enabled? %>
-        <section class="da-panel da-section" data-page-links data-backups-url="<%= backups_url %>"
-            data-backups-label="<%= t("manydupes.backups.review_purge") %>" hidden>
+        <section class="da-panel da-section" data-page-links hidden>
           <h2>Bulk actions for this page</h2>
           <%= form_with url: page_link_url("plan"), method: :post, local: true, class: "da-actions",
             data: {page_link_preview: true, keep_url: page_link_url("keep")} do |form| %>

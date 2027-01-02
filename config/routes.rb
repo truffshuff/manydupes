@@ -6,10 +6,14 @@ DuplicateAdjudicator::Engine.routes.draw do
   get "theme.css", to: "duplicate_adjudicator/reviews#theme", defaults: {format: :css}, format: false
   get "review.js", to: "duplicate_adjudicator/reviews#script", defaults: {format: :js}, format: false
   get "backups.js", to: "duplicate_adjudicator/reviews#backups_script", defaults: {format: :js}, format: false
+  get "thumbnail/:id", to: "duplicate_adjudicator/reviews#thumbnail", format: false
   get "summary", to: "duplicate_adjudicator/reviews#summary"
   get "group/:digest", to: "duplicate_adjudicator/reviews#show", as: :group
   post "page-links/plan", to: "duplicate_adjudicator/reviews#page_link_plan"
-  post "page-links/apply", to: "duplicate_adjudicator/reviews#apply_page_links"
+  post "page-links/start", to: "duplicate_adjudicator/reviews#start_page_links"
+  post "page-links/resume", to: "duplicate_adjudicator/reviews#resume_page_links"
+  post "page-links/stop", to: "duplicate_adjudicator/reviews#stop_page_links"
+  get "page-links/status", to: "duplicate_adjudicator/reviews#page_link_status"
   post "page-links/acknowledge", to: "duplicate_adjudicator/reviews#acknowledge_page_warnings"
   post "page-links/keep", to: "duplicate_adjudicator/reviews#keep_page_copies"
   post "queue-links", to: "duplicate_adjudicator/reviews#queue_links"

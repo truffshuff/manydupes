@@ -28,7 +28,11 @@ module DuplicateAdjudicator
     Plan = Struct.new(:pair, :source, :target, :fingerprint, :batch_fingerprint)
     IndependentPlan = Struct.new(:source, :target, :fingerprint, :stat)
 
+    # How long to wait for another disk operation to finish.
+    LOCK_SECONDS = 5
+
     attr_reader :root
+    attr_writer :lock_seconds
 
     def initialize(libraries, root: ENV.fetch("DUPLICATE_ADJUDICATOR_BACKUP_ROOT", DEFAULT_ROOT))
       configured = Pathname.new(root)
@@ -93,7 +97,7 @@ module DuplicateAdjudicator
 
         pair = checked.pair
         batch_member ? verify_keeper!(pair.source_path, digest, pair.source) : verify!(pair.source_path, digest, pair.source)
-        verify!(pair.target_path, digest, pair.target)
+        verify_known!(pair.target_path, digest, pair.target)
 
         id = SecureRandom.uuid
         batch = {
@@ -104,15 +108,16 @@ module DuplicateAdjudicator
           "warnings" => warnings
         }
         batch_directory = @root.join(id)
-        make_directory(batch_directory)
+        make_directory(batch_directory, sync: false)
         begin
-          write_manifest(batch, index: false)
+          write_manifest(batch, index: false, sync: false)
           backup = backup_path(batch)
-          make_backup_directories(batch_directory, backup.dirname)
+          folders = make_backup_directories(batch_directory, backup.dirname)
           assert_unchanged!(pair.target_path, pair.target, links: 1)
           File.link(pair.target_path, backup)
           backup_saved = true
-          sync_directory(backup.dirname)
+          # Everything about the saved original must be on disk before the copy is replaced.
+          sync_together([@root, batch_directory, batch_directory.join("manifest.json"), *folders])
           assert_unchanged!(backup, pair.target)
 
           replace_with_link(pair.source_path, pair.target_path, linking: pair.source, replacing: pair.target)
@@ -151,12 +156,53 @@ module DuplicateAdjudicator
     # Adds the records of every copy linked in the block to the index at once. Writing the index
     # after each copy takes longer the more records there are.
     def index_together
-      @unindexed = {}
+      return yield if @unindexed
+
+      begin
+        @unindexed = {}
+        yield
+      ensure
+        added = @unindexed
+        @unindexed = nil
+        remember(added, []) if added.any?
+      end
+    end
+
+    # Reads and hashes files side by side while the block links them one at a time. A file counts as verified
+    # only if its inode, size, and modification time are still the same when it is linked.
+    def verify_ahead(files, threads: 4)
+      return yield if @ahead
+
+      waiting = Queue.new
+      @ahead = {}
+      files.each do |file|
+        path = StoragePreview.indexed_path(file)
+        stat = path && regular_stat(path)
+        next unless stat
+
+        key = [path, file.digest, content_stamp(stat)]
+        next if @ahead.key?(key)
+
+        @ahead[key] = Queue.new
+        waiting << [path, file.digest, stat, @ahead[key]]
+      rescue SystemCallError, ArgumentError
+        next
+      end
+      waiting.close
+      workers = Array.new([threads, waiting.size].min) do
+        Thread.new do
+          while (path, digest, stat, result = waiting.pop)
+            result << hashes_match?(path, digest, stat)
+          end
+        end
+      end
       yield
     ensure
-      added = @unindexed
-      @unindexed = nil
-      remember(added, []) if added.any?
+      if workers
+        waiting.clear
+        workers.each(&:join)
+        @ahead = nil
+      end
     end
 
     def independent_plan(left, right)
@@ -360,7 +406,7 @@ module DuplicateAdjudicator
     def settle(batches, seconds: 10)
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
       settled = {}
-      with_lock(create: false) do
+      with_lock(create: false, wait: 0) do
         batches.each do |listed|
           break if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
 
@@ -470,7 +516,7 @@ module DuplicateAdjudicator
 
     # Add records found on disk. A record written meanwhile keeps its newer entry.
     def remember(added, removed)
-      with_lock(create: false) do
+      with_lock(create: false, wait: 0) do
         removed = removed.reject { |id| @root.join(id).exist? }
         index = read_index
         added.each { |id, batch| index[id] = batch if [nil, "pending"].include?(index.dig(id, "state")) }
@@ -529,16 +575,26 @@ module DuplicateAdjudicator
       File.unlink(stage) if stage&.exist?
     end
 
-    def with_lock(create: true)
+    def with_lock(create: true, wait: @lock_seconds || LOCK_SECONDS)
       make_directory(@root) if create && !@root.exist?
       safe_directory(@root)
       File.open(@root.join(".adjudicator.lock"), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
-        unless lock.stat.file? && lock.flock(File::LOCK_EX | File::LOCK_NB)
+        unless lock.stat.file? && acquired?(lock, wait)
           raise Error, "Another disk operation is running. Try again after it finishes."
         end
 
         yield
       end
+    end
+
+    def acquired?(lock, seconds)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+      until lock.flock(File::LOCK_EX | File::LOCK_NB)
+        return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+        sleep 0.05
+      end
+      true
     end
 
     def replace_with_link(source, target, linking:, replacing:)
@@ -573,8 +629,21 @@ module DuplicateAdjudicator
       verified = [path, digest, content_stamp(stat)]
       return assert_unchanged!(path, stat) if @verified_keeper == verified
 
-      verify!(path, digest, stat)
+      verify_known!(path, digest, stat)
       @verified_keeper = verified
+    end
+
+    # Uses the result of verify_ahead. A file that failed there is checked again, which reports why.
+    def verify_known!(path, digest, stat)
+      result = @ahead&.delete([path, digest, content_stamp(stat)])
+      result&.pop ? assert_unchanged!(path, stat) : verify!(path, digest, stat)
+    end
+
+    def hashes_match?(path, digest, stat)
+      verify!(path, digest, stat)
+      true
+    rescue
+      false
     end
 
     def verify!(path, digest, expected)
@@ -646,15 +715,16 @@ module DuplicateAdjudicator
 
     def make_backup_directories(batch_directory, destination)
       directory = batch_directory
-      destination.relative_path_from(batch_directory).each_filename do |part|
+      destination.relative_path_from(batch_directory).each_filename.map do |part|
         directory = directory.join(part)
-        make_directory(directory)
+        make_directory(directory, sync: false)
+        directory
       end
     end
 
-    def make_directory(path)
+    def make_directory(path, sync: true)
       Dir.mkdir(path, 0o700)
-      sync_directory(path.dirname)
+      sync_directory(path.dirname) if sync
     rescue Errno::EEXIST
       safe_directory(path)
     end
@@ -671,20 +741,27 @@ module DuplicateAdjudicator
       File.open(path, File::RDONLY, &:fsync)
     end
 
+    # Each of these waits for the disk, which takes much longer on a network share.
+    def sync_together(paths)
+      paths.map do |path|
+        Thread.new { sync_directory(path) }.tap { |thread| thread.report_on_exception = false }
+      end.each(&:join)
+    end
+
     def backup_path(batch)
       @root.join(batch.fetch("id"), "files", batch.fetch("target"))
     end
 
-    def write_manifest(batch, index: true)
+    def write_manifest(batch, index: true, sync: true)
       directory = safe_directory(@root.join(batch.fetch("id")))
       temporary = directory.join(".manifest-#{SecureRandom.uuid}")
       File.open(temporary, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |file|
         file.write(JSON.generate(batch))
         file.flush
-        file.fsync
+        file.fsync if sync
       end
       File.rename(temporary, directory.join("manifest.json"))
-      sync_directory(directory)
+      sync_directory(directory) if sync
       index_manifest(batch) if index
     ensure
       File.unlink(temporary) if temporary&.exist?

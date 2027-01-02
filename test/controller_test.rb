@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+ENV["TEST_QUEUE"] = "test"
 require_relative "support/manyfold_app"
 require "rails/test_help"
 
 class ControllerTest < ActionDispatch::IntegrationTest
   include LibraryFixtures
+  include ActiveJob::TestHelper
 
   Reviews = DuplicateAdjudicator::ReviewsController
   ROOT = "/duplicate_adjudicator"
@@ -155,6 +157,52 @@ class ControllerTest < ActionDispatch::IntegrationTest
     assert_empty queued
   end
 
+  def test_linked_groups_are_looked_up_once_and_return_when_restored
+    files = duplicate("a/1.stl", "b/1.stl", warnings: false)
+    ApplicationController.user = User.new(2)
+    id = link_all(files).first
+    ApplicationController.user = User.new(1)
+    lookups = count_link_lookups do
+      get ROOT, params: {refill: "1"}
+      assert_empty queued
+    end
+    assert_equal 1, lookups
+    lookups = count_link_lookups do
+      [{}, {refill: "1"}].each do |params|
+        get ROOT, params: params
+        assert_empty queued
+      end
+    end
+    assert_equal 0, lookups
+    get "#{ROOT}/summary"
+    assert_match(/\b0 groups/, response.parsed_body["groups"])
+
+    # The account that linked the copy restores it.
+    ApplicationController.user = User.new(2)
+    post "#{ROOT}/backups/#{id}/restore", params: {confirm: "1"}
+    ApplicationController.user = User.new(1)
+    get ROOT, params: {refill: "1"}
+    assert_equal [files.first.digest], queued
+  end
+
+  def test_a_slow_scan_stops_between_small_sets_of_linked_groups
+    30.times do |i|
+      keeper, copy = duplicate("a/#{i}.stl", "b/#{i}.stl", content: "x" * (i + 1), warnings: false)
+      File.unlink(copy.full_path)
+      File.link(keeper.full_path, copy.full_path)
+    end
+    with_constant(Reviews, :SCAN_ROWS, 2) do
+      with_constant(Reviews, :SCAN_SLICE, 2) do
+        with_setting(:refill_scan_seconds, 0.3) do
+          lookups = count_link_lookups(delay: 0.1) { get ROOT, params: {refill: "1"} }
+          assert_operator lookups, :<=, 10
+          assert_empty queued
+          assert_predicate css_select("[data-queue-refill]").first["data-next-after"], :present?
+        end
+      end
+    end
+  end
+
   def test_filters_by_file_type_folder_and_text
     model = duplicate("Sets/a/m.stl", "Other/m.stl")
     image = duplicate("Sets/a/p.png", "Other/p.png")
@@ -179,11 +227,13 @@ class ControllerTest < ActionDispatch::IntegrationTest
     assert_equal "About 1 group to review", response.parsed_body["groups"]
     assert_equal "Up to 2 KB of duplicate files", response.parsed_body["savings"]
     assert_equal "1 page", response.parsed_body["pages"]
+    get "#{ROOT}/summary", params: {part: "purge"}
     assert_nil response.parsed_body["purge"]
     link_all(duplicate("a/4.stl", "b/4.stl"))
     duplicate("a/5.stl", "b/5.stl")
     with_constant(DuplicateAdjudicator::Index, :GROUPS_PER_PAGE, 1) { get "#{ROOT}/summary" }
     assert_equal "2 pages", response.parsed_body["pages"]
+    get "#{ROOT}/summary", params: {part: "purge"}
     assert_match(/\AReview and purge \d/, response.parsed_body["purge"])
   end
 
@@ -282,19 +332,108 @@ class ControllerTest < ActionDispatch::IntegrationTest
     refute_equal inode(files.first), inode(files.last)
   end
 
-  def test_a_page_plan_totals_savings_and_returns_unfinished_copies
+  def test_a_page_plan_totals_savings_and_links_in_the_background
     files = duplicate("a/1.stl", "bb/1.stl", "cc/1.stl")
-    post "#{ROOT}/page-links/plan", params: {digests: [files.first.digest], keeper_rule: "shortest"}
+    groups = page_plan([files])
     assert_match(/Frees up to .* once you purge the saved originals/, response.body)
-    group = css_select("[data-page-link-group]").first
-    targets = css_select('input[name="targets[]"]').map { |input| input["value"] }
-    apply = ->(ids) { post "#{ROOT}/page-links/apply", params: {plan: group["data-page-link-token"], confirm: "1", acknowledge: "1", targets: ids} }
-    with_setting(:link_seconds, 0) { apply.call(targets) }
-    assert_equal [targets.last], response.parsed_body["remaining"]
-    apply.call(response.parsed_body["remaining"])
-    assert_empty response.parsed_body["remaining"]
-    assert response.parsed_body["linked"]
+    run = start_links(groups)
+    assert_equal "waiting", link_status(run)["state"]
+    refute_equal inode(files.first), inode(files.last)
+    get ROOT
+    assert_select "[data-link-run='#{run}']"
+
+    perform_enqueued_jobs
+    status = link_status(run)
+    assert_equal ["finished", 1, 2, 2], status.values_at("state", "done", "copies", "copies_done")
+    outcome = status["results"].first
+    assert outcome["linked"]
+    assert_equal %w[linked linked], outcome["results"].map { |entry| entry["status"] }
+    assert_match(/record=/, outcome["results"].first["backup_url"])
     assert_equal 1, files.map { |file| inode(file) }.uniq.size
+    assert_equal 0, Problem.count
+    get ROOT
+    assert_select "[data-link-run='']"
+  end
+
+  def test_linking_continues_after_the_account_signs_out
+    files = duplicate("a/1.stl", "bb/1.stl")
+    start_links(page_plan([files]))
+    ApplicationController.user = nil
+    get "#{ROOT}/page-links/status"
+    assert_response :unauthorized
+    perform_enqueued_jobs
+    assert_equal 1, files.map { |file| inode(file) }.uniq.size
+  end
+
+  def test_an_interrupted_run_continues_without_repeating_groups
+    groups = (1..3).map { |i| duplicate("a/#{i}.stl", "bb/#{i}.stl", content: "x" * i) }
+    run = start_links(page_plan(groups))
+    record = link_run(run)
+    first = record.plan["groups"].first["digest"]
+    record.add(first, 1, {"results" => [], "error" => "from before"})
+    record.path.join("results.jsonl").open("a") { |file| file.write('{"digest":"half') }
+    record.write("beat", 1)
+    assert_equal "running", link_status(run)["state"]
+    post "#{ROOT}/page-links/start", params: {groups: [], confirm: "1"}, as: :json
+    assert_response :bad_request
+    old = Time.now - 300
+    File.utime(old, old, record.path.join("beat"))
+    assert_equal "interrupted", link_status(run)["state"]
+    clear_enqueued_jobs
+    post "#{ROOT}/page-links/resume", params: {run: run}, as: :json
+    perform_enqueued_jobs
+    status = link_status(run)
+    assert_equal ["finished", 3], status.values_at("state", "done")
+    assert_equal "from before", status["results"].first["error"]
+    assert_equal 2, groups.count { |files| files.map { |file| inode(file) }.uniq.one? }
+  end
+
+  def test_background_linking_reports_changed_files_and_finishes_the_rest
+    damaged = duplicate("a/1.stl", "bb/1.stl", content: "x" * 50)
+    fine = duplicate("a/2.stl", "bb/2.stl", content: "x" * 40)
+    moved = duplicate("a/3.stl", "bb/3.stl", content: "x" * 30)
+    groups = page_plan([damaged, fine, moved])
+    stat = File.stat(damaged.last.full_path)
+    File.write(damaged.last.full_path, "y" * 50)
+    File.utime(stat.atime, stat.mtime, damaged.last.full_path)
+    duplicate("cc/3.stl", content: "x" * 30)
+    run = start_links(groups)
+    perform_enqueued_jobs
+    results = link_status(run)["results"].to_h { |outcome| [outcome["digest"], outcome] }
+    assert_equal ["failed"], results[damaged.first.digest]["results"].map { |entry| entry["status"] }
+    assert_equal "y" * 50, File.read(damaged.last.full_path)
+    assert_equal ["linked"], results[fine.first.digest]["results"].map { |entry| entry["status"] }
+    assert_match "indexed copies changed", results[moved.first.digest]["error"]
+  end
+
+  def test_background_linking_can_be_stopped_and_runs_one_at_a_time
+    files = duplicate("a/1.stl", "bb/1.stl")
+    groups = page_plan([files])
+    run = start_links(groups)
+    post "#{ROOT}/page-links/start", params: {groups: groups, confirm: "1"}, as: :json
+    assert_response :conflict
+    post "#{ROOT}/page-links/stop", params: {run: run}, as: :json
+    assert_response :no_content
+    perform_enqueued_jobs
+    assert_equal ["stopped", 0], link_status(run).values_at("state", "done")
+    refute_equal inode(files.first), inode(files.last)
+    refute_equal run, start_links(groups)
+  end
+
+  def test_background_linking_needs_a_signed_plan_and_an_administrator
+    files = duplicate("a/1.stl", "bb/1.stl")
+    groups = page_plan([files])
+    [{plan: "forged", targets: ["x"]}, groups.first.merge(targets: ["x"]), groups.first.merge(targets: []), "text"].each do |group|
+      post "#{ROOT}/page-links/start", params: {groups: [group], confirm: "1"}, as: :json
+      assert_response :conflict
+    end
+    run = start_links(groups)
+    ApplicationController.user = User.new(2)
+    get "#{ROOT}/page-links/status", params: {run: run}
+    assert_response :not_found
+    ApplicationController.user = User.new(1, admin: false)
+    perform_enqueued_jobs
+    refute_equal inode(files.first), inode(files.last)
   end
 
   def test_backups_are_grouped_paged_and_found_by_record
@@ -326,7 +465,7 @@ class ControllerTest < ActionDispatch::IntegrationTest
     assert_equal 2, checked.uniq.size
     assert_equal ids.sort, JSON.parse(css_select("[data-purge-form]").first["data-purge-choices"]).map(&:first).sort
     checked.clear
-    get "#{ROOT}/summary"
+    get "#{ROOT}/summary", params: {part: "purge"}
     assert_empty checked
 
     # A record changed outside ManyDupes stays in its tab and says what needs review.
@@ -437,6 +576,56 @@ class ControllerTest < ActionDispatch::IntegrationTest
     assert_match "Checksum differs.", response.body
   end
 
+  def test_thumbnails_are_made_once_and_kept_by_the_browser
+    files = duplicate("a/1.png", "b/1.png", content: PIXEL)
+    get ROOT
+    url = css_select("[data-thumbnail]").first["data-thumbnail"]
+    shrunk = 0
+    with_shrink(-> { (shrunk += 1) && "small" }) do
+      2.times do
+        get url
+        assert_equal "small", response.body
+        assert_equal "image/png", response.media_type
+        assert_match(/max-age=31536000.*immutable/, response.headers["Cache-Control"])
+      end
+      get url.sub(/v=\w+/, "v=old")
+      assert_match "no-store", response.headers["Cache-Control"]
+    end
+    assert_equal 1, shrunk
+
+    other = duplicate("a/2.png", "b/2.png", content: PIXEL + "2").first
+    with_shrink(-> {}) { get "#{ROOT}/thumbnail/#{other.public_id}" }
+    assert_equal PIXEL + "2", response.body.b
+    assert_equal "image/gif", response.media_type
+    assert_match "no-store", response.headers["Cache-Control"]
+
+    ApplicationController.user = User.new(2, admin: false)
+    get url
+    assert_response :unauthorized
+    assert_equal 2, files.size
+  end
+
+  def test_shows_the_render_that_manyfold_names_after_the_model_file
+    file = duplicate("a/1.stl", "b/1.stl").first
+    ModelFile.render = PIXEL
+    assert_equal "stl", file.attachment_attacher.derivatives[:render].extension
+    get ROOT
+    get css_select("[data-thumbnail]").first["data-thumbnail"]
+    assert_response :success
+    assert_match %r{\Aimage/}, response.media_type
+  end
+
+  def test_files_without_a_small_preview_have_no_thumbnail
+    model = duplicate("a/1.stl", "b/1.stl").first
+    missing = duplicate("a/2.png", "b/2.png").first
+    File.delete(missing.full_path)
+    text = duplicate("a/3.png", "b/3.png", content: "<svg/>").first
+    [model.public_id, missing.public_id, text.public_id, "unknown"].each do |id|
+      get "#{ROOT}/thumbnail/#{id}"
+      assert_response :not_found
+    end
+  end
+
   def test_assets_are_cached_only_at_their_current_version
     duplicate("a/1.stl", "b/1.stl")
     get ROOT
@@ -469,6 +658,27 @@ class ControllerTest < ActionDispatch::IntegrationTest
 
   def queued = css_select("[data-review-digest]").map { |row| row["data-review-digest"] }
 
+  def page_plan(groups)
+    post "#{ROOT}/page-links/plan", params: {digests: groups.map { |files| files.first.digest }, keeper_rule: "shortest"}
+    css_select("[data-page-link-group]").map do |group|
+      {plan: group["data-page-link-token"], targets: group.css('input[name="targets[]"]').map { |input| input["value"] }}
+    end
+  end
+
+  def start_links(groups)
+    post "#{ROOT}/page-links/start", params: {groups: groups, confirm: "1", acknowledge: "1"}, as: :json
+    assert_response :success
+    response.parsed_body["run"]
+  end
+
+  def link_status(run)
+    get "#{ROOT}/page-links/status", params: {run: run}
+    assert_response :success
+    response.parsed_body
+  end
+
+  def link_run(id) = DuplicateAdjudicator::LinkRun.find(DuplicateAdjudicator::ReviewStore.default(1).folder, id)
+
   def decide(files, kind, **params)
     snapshot = DuplicateAdjudicator::Index.new(ModelFile.joins(:model)).snapshot(files.first.digest)
     post "#{ROOT}/group/#{files.first.digest}/decision", params: {decision: kind, fingerprint: snapshot.fingerprint, **params}
@@ -499,6 +709,32 @@ class ControllerTest < ActionDispatch::IntegrationTest
   def link_all(files)
     submit(plan_links(files))
     SANDBOX.children(false).include?(Pathname.new("duplicates")) ? SANDBOX.join("duplicates").children.select(&:directory?).map { |path| path.basename.to_s } : []
+  end
+
+  def count_link_lookups(delay: 0)
+    lookups = Queue.new
+    preview = DuplicateAdjudicator::StoragePreview
+    original = preview.method(:all_linked?)
+    silence_warnings do
+      preview.define_singleton_method(:all_linked?) do |*args, **options|
+        lookups << 1
+        sleep delay
+        original.call(*args, **options)
+      end
+    end
+    yield
+    lookups.size
+  ensure
+    silence_warnings { preview.define_singleton_method(:all_linked?, original) }
+  end
+
+  def with_shrink(result)
+    thumbnail = DuplicateAdjudicator::Thumbnail
+    original = thumbnail.instance_method(:shrink)
+    silence_warnings { thumbnail.define_method(:shrink) { |_image, _format| result.call } }
+    yield
+  ensure
+    silence_warnings { thumbnail.define_method(:shrink, original) }
   end
 
   def with_setting(name, value)

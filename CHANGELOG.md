@@ -1,5 +1,30 @@
 # ManyDupes release history
 
+## 0.17.1
+
+- Show the next groups much sooner after a page is finished. ManyDupes used to look up the files of every group that was already linked, one at a time, each time it looked for groups to review. It now checks eight groups at a time and remembers the linked ones for seven days. Restoring a copy, or giving it its own storage, clears that. If files are separated outside ManyDupes, the group can take up to seven days to return to **Needs review**. **All groups** always shows it.
+- Acknowledge warnings for a large page faster, and plan links with less waiting on a network share.
+
+## 0.17.0
+
+- **Link checked copies and keep backups** now runs on the server, in Manyfold's background worker. You can lock your computer, close the page, or be signed out, and linking carries on. Open ManyDupes again to see its progress or results. Use **Stop linking** to end it after the current copy. If the worker restarts, it picks up where it left off. Restart all of Manyfold's services after installing this version, including its workers.
+- Link copies faster. Files are read and hashed four at a time ahead of linking, and most waits for the disk now overlap. Every original is still verified, and its backup saved to disk, before the copy is replaced.
+- Linking, purging, and restoring wait a few seconds for another disk operation to finish before giving up.
+
+## 0.16.4
+
+- Show previews of 3D models in the queue again. Version 0.16.3 showed the file type, such as STL, in their place, because Manyfold names a model's preview image after the model file. ManyDupes now recognizes previews by their content.
+
+## 0.16.3
+
+- Show queue thumbnails faster. ManyDupes makes a small copy of each preview the first time it is shown, and keeps it in Manyfold's `tmp` folder. Browsers keep their copies too, so returning to a group needs no request. It used to fetch Manyfold's larger preview, or the original image, from the library each time.
+
+## 0.16.2
+
+- Plan large pages about three times faster. **Review page link plan** now checks three sets of 24 groups at a time.
+- Load thumbnails a few at a time, starting with the rows on screen, and pause them during bulk actions. Scrolling a large page used to request hundreds, which held up everything else.
+- Show the number of groups left without waiting for the size of the saved originals, and say so when the groups cannot be counted.
+
 ## 0.16.1
 
 - Load **Needs review** much faster once many groups are finished, above all when filtering to a large folder. Skipping finished groups used to repeat a slow query for every 480 of them, and PostgreSQL chose a poor plan for the folder filter.

@@ -5,15 +5,17 @@
   <% completed = label && !warning_status %>
   <% status = warning_status || label %>
   <% thumbnail = thumbnail_url(group.example) %>
+  <% file_type = File.extname(group.example.filename).delete(".").first(5).upcase.presence || "FILE" %>
   <details class="da-group" data-review-digest="<%= group.digest %>" data-queue-cursor="<%= group.cursor(@sort) %>" data-group-url="<%= group_url(group.digest, after: @queue_entry_after) %>"
       data-fingerprint="<%= @queue_snapshots[group.digest]&.fingerprint %>" data-review-label="<%= label %>" data-copy-progress="<%= @queue_copy_progress[group.digest].to_json %>"
       data-link-complete="false"
       data-saved-review="<%= @queue_saved_reviews[group.digest].to_json %>">
     <summary>
       <% if thumbnail %>
-        <%= image_tag thumbnail, loading: "lazy", decoding: "async", alt: "", class: "da-thumbnail" %>
+        <%# review.js loads these a few at a time, only for rows on screen. %>
+        <%= tag.img alt: "", decoding: "async", class: "da-thumbnail", data: {thumbnail: thumbnail, file_type: file_type} %>
       <% else %>
-        <span class="da-thumbnail da-file-type" aria-hidden="true"><%= File.extname(group.example.filename).delete(".").first(5).upcase.presence || "FILE" %></span>
+        <span class="da-thumbnail da-file-type" aria-hidden="true"><%= file_type %></span>
       <% end %>
       <span class="da-group-name">
         <strong><%= group.example.filename %></strong>

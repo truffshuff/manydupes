@@ -4,6 +4,8 @@ require "openssl"
 
 module DuplicateAdjudicator
   class ReviewsController < ::ApplicationController
+    include Linking
+
     SCAN_ROWS = 480
     MAX_SCAN_ROWS = 48_000
     SCAN_SLICE = 48
@@ -65,26 +67,29 @@ module DuplicateAdjudicator
         load_queue_states(@groups)
         @next_page = rows[@page_size - 1].cursor(@sort) if rows.size > @page_size
       end
-      render partial: "queue_refill", layout: false if refill
+      return render partial: "queue_refill", layout: false if refill
+
+      @link_run = unseen_link_run unless ::SiteSettings.demo_mode_enabled?
     end
 
     def summary
       authorize ::Library, :index?
       set_filters
+      # This reads the restore folder, which can be slow. It is a separate request so the totals never wait for it.
+      return render json: {purge: purge_summary} if params[:part] == "purge"
+
       rows = inventory.rows(**queue_filters, sort: "checksum", acknowledged: acknowledged_warnings, always: later_digests)
       finished = finished_reviews(rows)
-      rows = rows.reject { |row| finished.include?(row.digest) }
-      purge = begin
-        storage_operations.pending_bytes(storage_operations.batches)
-      rescue StorageOperations::Error
-        0
+      waiting = duplicate_warnings.where(ignored: false).joins("JOIN model_files ON model_files.id = problems.problematic_id")
+        .distinct.pluck("model_files.digest").to_set
+      rows = rows.reject do |row|
+        finished.include?(row.digest) || (!waiting.include?(row.digest) && review_store.known_linked?(row.digest))
       end
       pages = rows.size.ceildiv(@page_size)
       render json: {
         groups: t("manydupes.summary.groups", count: rows.size, number: helpers.number_with_delimiter(rows.size)),
         pages: (t("manydupes.summary.pages", count: pages, number: helpers.number_with_delimiter(pages)) if pages.positive?),
-        savings: (t("manydupes.summary.savings", size: helpers.number_to_human_size(rows.sum(&:savings))) if rows.any?),
-        purge: (t("manydupes.summary.review_purge", size: helpers.number_to_human_size(purge)) if purge.positive?)
+        savings: (t("manydupes.summary.savings", size: helpers.number_to_human_size(rows.sum(&:savings))) if rows.any?)
       }
     end
 
@@ -105,10 +110,11 @@ module DuplicateAdjudicator
 
       set_filters
       snapshots = inventory.snapshots(requested.uniq)
-      statuses = snapshots.transform_values do |snapshot|
-        {fingerprint: snapshot.fingerprint, linked: queue_group_linked?(snapshot)}
-      end
-      render json: statuses
+      linked = linked_groups(snapshots)
+      remember_linked
+      render json: snapshots.to_h { |digest, snapshot|
+        [digest, {fingerprint: snapshot.fingerprint, linked: linked.include?(digest)}]
+      }
     end
 
     def page_link_plan
@@ -132,16 +138,18 @@ module DuplicateAdjudicator
       warnings_by_copy = duplicate_warnings.where(problematic_id: copies.map(&:id))
         .pluck(:problematic_id, :id, :ignored, :in_progress).group_by(&:first)
       acknowledgment_groups = {}
+      keepers = snapshots.select { |_, snapshot| snapshot.copies.size > 1 }
+        .to_h { |digest, snapshot| [digest, page_keeper(digest, snapshot, rule)] }
+      previews = preview_groups(keepers, snapshots, records)
       @page_link_plan = digests.uniq.map do |digest|
         snapshot = snapshots[digest]
         next({digest: digest, problem: "This group no longer has two indexed copies."}) unless snapshot && snapshot.copies.size > 1
 
-        copy = page_keeper(digest, snapshot, rule)
+        copy = keepers.fetch(digest)
         keeper = records[copy.id]
         next({digest: digest, problem: "The keeper changed. Reload the queue."}) unless keeper&.digest == digest
 
-        targets = snapshot.copies.reject { |candidate| candidate.id == copy.id }
-        entries = batch_preview_entries(targets, keeper: keeper, records: records)
+        entries = previews.fetch(digest)
         fingerprints = batch_fingerprints(entries)
         token = if fingerprints.any?
           storage_verifier.generate({"context" => [current_user.id.to_s, digest, copy.public_id, snapshot.fingerprint],
@@ -176,51 +184,62 @@ module DuplicateAdjudicator
       render partial: "page_link_plan", layout: false
     end
 
-    def apply_page_links
+    # Hands the checked copies of a page plan to Manyfold's background worker, so linking goes on
+    # without the browser and after the sign-in ends.
+    def start_page_links
       authorize ::Library, :index?
       return head :forbidden if ::SiteSettings.demo_mode_enabled?
 
-      plan = storage_verifier.verified(params[:plan].to_s, purpose: "page-link-copies")
-      unless params[:confirm] == "1" && plan.is_a?(Hash) && plan["context"].first == current_user.id.to_s
-        return render json: {error: "The page plan expired. Review a new plan."}, status: :conflict
-      end
-
-      _, @digest, keeper_id, fingerprint = plan.fetch("context")
-      fingerprints = plan.fetch("targets")
-      selected = params[:targets]
-      unless selected.is_a?(Array) && selected.any? && selected.size <= fingerprints.size &&
-          selected.all? { |id| fingerprints.key?(id) }
+      groups = params[:groups]
+      unless groups.is_a?(Array) && groups.size.between?(1, Index::PAGE_SIZES.max) && params[:confirm] == "1"
         return render json: {error: "Choose eligible copies from this plan."}, status: :bad_request
       end
 
-      set_filters
-      @snapshot = inventory.snapshot(@digest)
-      keeper_copy = @snapshot.copies.find { |copy| copy.public_id == keeper_id }
-      unless keeper_copy && @snapshot.fingerprint == fingerprint
-        return render json: {error: "The indexed copies changed. Review a new plan for this group."}, status: :conflict
+      plans = groups.map { |group| page_link_group(group) }
+      if plans.include?(nil)
+        return render json: {error: "The page plan expired. Review a new plan."}, status: :conflict
       end
 
-      keeper = inventory.records([keeper_copy], digest: @digest)[keeper_copy.id]
-      unless keeper
-        return render json: {error: "The keeper is no longer available."}, status: :conflict
-      end
+      run = LinkRun.start(review_store.folder, groups: plans, acknowledge: params[:acknowledge] == "1")
+      return render json: {error: "Copies from another plan are still being linked."}, status: :conflict unless run
 
-      @copy_by_id = @snapshot.copies.index_by(&:id)
-      selected = selected.to_set
-      targets = @snapshot.copies.select { |copy| selected.include?(copy.public_id) }
-      remaining = apply_batch_plan(keeper, targets, fingerprints, acknowledge: params[:acknowledge] == "1")
-      refresh_link_completion
-      results = @batch_results.map do |entry|
-        {copy: copy_label(entry.fetch(:copy)), status: entry.fetch(:status), message: entry[:message],
-         backup_url: entry[:id] && backups_url(record: entry[:id])}
+      queue_link_run(run)
+    rescue ReviewStore::Error, SystemCallError
+      render json: {error: "ManyDupes could not save this plan. Check the plugin’s review data folder."}, status: :service_unavailable
+    end
+
+    # Starts an interrupted run again. Finished groups are left out.
+    def resume_page_links
+      authorize ::Library, :index?
+      return head :forbidden if ::SiteSettings.demo_mode_enabled?
+
+      run = link_run
+      return head :not_found unless run
+      return render json: {run: run.id} unless run.state == "interrupted"
+
+      run.wait_again
+      queue_link_run(run)
+    end
+
+    def stop_page_links
+      authorize ::Library, :index?
+      run = link_run
+      return head :not_found unless run
+
+      run.stop
+      head :no_content
+    end
+
+    def page_link_status
+      authorize ::Library, :index?
+      run = link_run
+      return head :not_found unless run
+
+      status = run.status(from: params[:from].to_s.to_i)
+      status["results"].each do |group|
+        group["results"]&.each { |entry| entry["backup_url"] = backups_url(record: entry["id"]) if entry["id"] }
       end
-      if @batch_results.any? { |entry| [:linked, :shared, :attention].include?(entry[:status]) }
-        save_page_keeper(keeper_copy)
-      end
-      render json: {results: results, fingerprint: fingerprint, linked: @link_complete,
-                    progress: @group_copy_progress, review: saved_review(@digest, @snapshot),
-                    remaining: remaining.map(&:public_id),
-                    notice: [@review_feedback, @copy_review_error].compact.join(" ").presence}
+      render json: status
     end
 
     def acknowledge_page_warnings
@@ -236,10 +255,16 @@ module DuplicateAdjudicator
       groups = plan.fetch("groups")
       snapshots = inventory.snapshots(groups.keys)
       records = inventory.records(snapshots.values.flat_map(&:copies), digest: snapshots.keys)
-      outcomes = groups.to_h do |digest, group|
-        snapshot = snapshots[digest]
-        [digest, acknowledge_zero_eligible_group(digest, group, snapshot, records)]
+      keepers = groups.to_h do |digest, group|
+        [digest, snapshots[digest]&.copies&.find { |copy| copy.public_id == group.fetch("keeper") }]
       end
+      previews = preview_groups(keepers, snapshots, records)
+      outcomes = groups.to_h do |digest, group|
+        [digest, acknowledge_zero_eligible_group(digest, group, snapshots[digest], previews[digest])]
+      end
+      linked = linked_groups(snapshots.slice(*outcomes.keys.reject { |digest| outcomes[digest][:error] }))
+      remember_linked
+      outcomes.each { |digest, outcome| outcome[:linked] = linked.include?(digest) unless outcome[:error] }
       render json: {groups: outcomes}
     rescue StorageOperations::Error => error
       render json: {error: error.message}, status: :unprocessable_content
@@ -359,7 +384,11 @@ module DuplicateAdjudicator
         return render_comparison
       end
 
-      storage_operations.make_independent(@left, @right, digest: @digest, fingerprint: plan.fetch("fingerprint"))
+      begin
+        storage_operations.make_independent(@left, @right, digest: @digest, fingerprint: plan.fetch("fingerprint"))
+      ensure
+        ReviewStore.forget_linked(@digest)
+      end
       @storage_feedback = "The copy now has its own storage."
       @link_complete = false
       render_comparison
@@ -519,6 +548,24 @@ module DuplicateAdjudicator
       head :service_unavailable
     end
 
+    def thumbnail
+      authorize ::Library, :index?
+      @libraries = policy_scope(::Library).to_a
+      file = inventory.file(params[:id].to_s)
+      picture = file && small_picture(file)
+      image, type, small = picture&.read
+      return head :not_found unless image
+
+      if small && params[:v] == picture.version
+        response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+      end
+      send_data image, type: type, disposition: :inline
+    rescue => error
+      # Storage adapters have independent error hierarchies and may include private paths in messages.
+      Rails.logger.info("ManyDupes thumbnail failed (#{error.class})")
+      head :not_found
+    end
+
     def theme
       serve_asset("theme.css")
     end
@@ -533,25 +580,49 @@ module DuplicateAdjudicator
 
     private
 
-    def review_store
-      @review_store ||= ReviewStore.new(
-        ENV.fetch("DUPLICATE_ADJUDICATOR_REVIEW_ROOT") do
-          File.join(ENV.fetch("PLUGINS_PATH", Rails.root.join("plugins").to_s), ".duplicate-adjudicator-reviews")
-        end, current_user.id
-      )
-    end
-
-    def saved_review(digest, snapshot)
-      saved = review_store.read(digest)
-      return saved if saved.nil? || saved["fingerprint"] == snapshot.fingerprint
-
-      (saved["fingerprint"] == snapshot.legacy_fingerprint) ? saved.merge("fingerprint" => snapshot.fingerprint) : saved
+    def link_run
+      LinkRun.find(review_store.folder, params[:run])
     rescue ReviewStore::Error
       nil
     end
 
-    def update_review(digest, snapshot, **options, &block)
-      review_store.update(digest, snapshot.fingerprint, previous: snapshot.legacy_fingerprint, **options, &block)
+    # A run to show when the queue opens: one still going, or one that ended while nobody was watching.
+    def unseen_link_run
+      run = LinkRun.latest(review_store.folder)
+      run if run && !run.seen?
+    rescue ReviewStore::Error, SystemCallError
+      nil
+    end
+
+    def queue_link_run(run)
+      LinkPageJob.perform_later(current_user.id, run.id)
+      render json: {run: run.id}
+    rescue => error
+      Rails.logger.warn("ManyDupes could not queue linking (#{error.class})")
+      run.finish(error: "Manyfold’s background worker is unavailable, so nothing was linked.")
+      render json: {error: "Manyfold’s background worker is unavailable. Check that its worker services are running."},
+        status: :service_unavailable
+    end
+
+    # The signed plan of one group and the copies chosen from it, or nil if it is not valid.
+    def page_link_group(group)
+      return unless group.is_a?(ActionController::Parameters)
+
+      plan = storage_verifier.verified(group[:plan].to_s, purpose: "page-link-copies")
+      return unless plan.is_a?(Hash) && plan["context"].first == current_user.id.to_s
+
+      _, digest, keeper, fingerprint = plan.fetch("context")
+      targets = group[:targets]
+      return unless targets.is_a?(Array) && targets.any? && targets.all? { |id| plan.fetch("targets").key?(id) }
+
+      {"digest" => digest, "keeper" => keeper, "fingerprint" => fingerprint, "targets" => plan.fetch("targets").slice(*targets)}
+    end
+
+    def purge_summary
+      bytes = storage_operations.pending_bytes(storage_operations.batches)
+      t("manydupes.summary.review_purge", size: helpers.number_to_human_size(bytes)) if bytes.positive?
+    rescue StorageOperations::Error
+      nil
     end
 
     def later_digests
@@ -587,44 +658,6 @@ module DuplicateAdjudicator
 
     def review_import_url
       mounted_url("/review-import")
-    end
-
-    def save_copy_acknowledgments(digest, snapshot, action, copy_ids, progress: nil, keep: false)
-      added = 0
-      update_review(digest, snapshot) do |state|
-        if action == "acknowledge"
-          added = (copy_ids - state["copies"]).size
-          state["copies"] |= copy_ids
-          saved_count = (progress[:unwarned] & state["copies"]).size
-          if keep
-            state["decision"] = {"type" => "keep", "copy" => state.dig("decision", "copy")}
-          elsif state.dig("decision", "type") == "later" && saved_count + progress[:acknowledged] == snapshot.copies.size
-            preferred = state.dig("decision", "copy")
-            state["decision"] = preferred ? {"type" => "prefer", "copy" => preferred} : nil
-          end
-        else
-          state["copies"] -= copy_ids
-          if %w[keep reviewed].include?(state.dig("decision", "type"))
-            preferred = state.dig("decision", "copy")
-            state["decision"] = preferred ? {"type" => "prefer", "copy" => preferred} : nil
-          end
-        end
-      end
-      added
-    end
-
-    def copy_acknowledgment_error
-      "ManyDupes could not save the copy acknowledgments. Check the plugin’s review data folder."
-    end
-
-    def acknowledge_linked_copies(copy_ids)
-      unwarned = copy_ids & @group_copy_progress[:unwarned]
-      return if unwarned.empty?
-
-      save_copy_acknowledgments(@digest, @snapshot, "acknowledge", unwarned, progress: @group_copy_progress)
-      load_saved_review
-    rescue ReviewStore::Error
-      @copy_review_error = copy_acknowledgment_error
     end
 
     def prepare_group_plan
@@ -680,17 +713,25 @@ module DuplicateAdjudicator
       end.to_h
     end
 
-    def acknowledge_zero_eligible_group(digest, group, snapshot, records)
+    # What can be linked in each group, for the keepers that are still indexed.
+    def preview_groups(keepers, snapshots, records)
+      storage_operations
+      folders_checked
+      present = keepers.select { |digest, copy| copy && records[copy.id]&.digest == digest }.to_a
+      SideBySide.map(present) do |digest, copy|
+        targets = snapshots.fetch(digest).copies.reject { |candidate| candidate.id == copy.id }
+        [digest, batch_preview_entries(targets, keeper: records.fetch(copy.id), records: records)]
+      end.to_h
+    end
+
+    def acknowledge_zero_eligible_group(digest, group, snapshot, entries)
       if !snapshot || snapshot.fingerprint != group.fetch("fingerprint")
         return {error: "The indexed copies changed. Review a new plan."}
       end
 
-      keeper_copy = snapshot.copies.find { |copy| copy.public_id == group.fetch("keeper") }
-      keeper = records[keeper_copy&.id]
-      return {error: "The keeper is no longer available."} unless keeper&.digest == digest
+      return {error: "The keeper is no longer available."} unless entries
 
-      targets = snapshot.copies.reject { |copy| copy.id == keeper.id }
-      if batch_preview_entries(targets, keeper: keeper, records: records).any? { |entry| entry[:plan] }
+      if entries.any? { |entry| entry[:plan] }
         return {error: "This group now has eligible copies. Review a new plan."}
       end
 
@@ -716,7 +757,7 @@ module DuplicateAdjudicator
       unwarned &= unwarned_ids if unwarned_ids
       copies_acknowledged, notice = save_page_copy_acknowledgments(digest, snapshot, progress, unwarned, keep: keep)
       {acknowledged: count, copies_acknowledged: copies_acknowledged, notice: notice, fingerprint: snapshot.fingerprint,
-       linked: (queue_group_linked?(snapshot) unless keep), progress: progress, review: saved_review(digest, snapshot)}
+       progress: progress, review: saved_review(digest, snapshot)}
     rescue ActiveRecord::ActiveRecordError, Pundit::NotAuthorizedError
       {error: "Manyfold could not acknowledge the warnings for this group."}
     end
@@ -746,52 +787,6 @@ module DuplicateAdjudicator
       end
     end
 
-    def save_page_keeper(keeper)
-      update_review(@digest, @snapshot) do |state|
-        state["decision"] = {"type" => "prefer", "copy" => keeper.public_id}
-      end
-    rescue ReviewStore::Error
-      @review_feedback = "Manyfold could not save the keeper preference."
-    end
-
-    # Links copies until the time limit and returns those still to do. Every call finishes at least one.
-    def apply_batch_plan(keeper, copies, fingerprints, acknowledge:)
-      deadline = monotonic_time + link_seconds
-      @batch_keeper = @copy_by_id.fetch(keeper.id)
-      records = inventory.records(copies, digest: @digest)
-      @batch_results = []
-      storage_operations.index_together do
-        copies.each do |copy|
-          break if @batch_results.any? && monotonic_time >= deadline
-
-          @batch_results << link_batch_member(keeper, copy, records[copy.id], fingerprints, acknowledge: acknowledge)
-        end
-      end
-      load_warning_counts
-      if acknowledge
-        linked_ids = @batch_results.filter_map { |entry| entry.fetch(:copy).public_id if [:linked, :shared].include?(entry[:status]) }
-        acknowledge_linked_copies([@batch_keeper.public_id, *linked_ids]) if linked_ids.any?
-      end
-      copies.drop(@batch_results.size)
-    end
-
-    def link_batch_member(keeper, copy, file, fingerprints, acknowledge:)
-      return {copy: copy, status: :failed, message: "This copy is no longer in the indexed group."} unless file
-
-      pair = StoragePreview.call(keeper, file)
-      warning_ids = acknowledge ? planned_warning_ids([keeper.id, file.id]) : []
-      if pair.status == :same_file
-        return {copy: copy, status: :shared, independent: pair.source_path != pair.target_path,
-                message: update_storage_warnings(warning_ids, ignored: true)}
-      end
-
-      id = storage_operations.apply_batch_member(keeper, file, digest: @digest,
-        fingerprint: fingerprints.fetch(file.public_id), warnings: warning_ids)
-      {copy: copy, status: :linked, id: id, independent: true, message: update_storage_warnings(warning_ids, ignored: true)}
-    rescue StorageOperations::Error => error
-      {copy: copy, status: error.linked ? :attention : :failed, id: error.backup_id, message: error.message}
-    end
-
     # A long plan is linked over several requests. Each passes its signed results to the next one.
     def link_results_token
       results = @batch_results.map do |entry|
@@ -810,10 +805,6 @@ module DuplicateAdjudicator
       end
     end
 
-    def monotonic_time
-      Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    end
-
     def group_storage_context(keeper)
       [current_user.id.to_s, @digest, keeper.public_id, @snapshot.fingerprint] if keeper
     end
@@ -824,30 +815,6 @@ module DuplicateAdjudicator
 
     def storage_verifier
       Rails.application.message_verifier("duplicate-adjudicator-storage")
-    end
-
-    def storage_operations
-      @storage_operations ||= StorageOperations.new(@libraries)
-    end
-
-    def planned_warning_ids(ids)
-      problems = group_warnings.where(problematic_id: ids, ignored: false, in_progress: false).to_a
-      problems.each { |problem| authorize problem, :update? }
-      problems.map(&:id)
-    end
-
-    def update_storage_warnings(ids, ignored:)
-      return if ids.blank?
-
-      ::Problem.transaction do
-        problems = policy_scope(::Problem.including_ignored).where(id: ids, category: :duplicate,
-          problematic_type: "ModelFile", ignored: !ignored, in_progress: false).order(:id).lock.to_a
-        problems.each { |problem| authorize problem, :update? }
-        problems.each { |problem| problem.update!(ignored: ignored) }
-      end
-      nil
-    rescue ActiveRecord::ActiveRecordError, Pundit::NotAuthorizedError
-      "The disk operation finished. Update its warnings on the Manyfold Problems screen."
     end
 
     def load_backups
@@ -948,7 +915,11 @@ module DuplicateAdjudicator
         .find_by(public_id: batch.fetch("target_file"))
       already_finished = storage_operations.state(batch) == ((action == :restore) ? "restored" : "purged")
       bytes = reclaimable_bytes(batch)
-      result = storage_operations.finish(params[:id], file, action)
+      begin
+        result = storage_operations.finish(params[:id], file, action)
+      ensure
+        ReviewStore.forget_linked(batch["digest"]) if action == :restore && batch["digest"]
+      end
       return render json: {bytes: bytes} if request.format.json?
 
       if action == :restore && !already_finished
@@ -1039,14 +1010,6 @@ module DuplicateAdjudicator
       {library_id: @library&.id, folder: @folder, search: @search, type: @type}
     end
 
-    def visible_models
-      policy_scope(::Model).local.where(library_id: @libraries.map(&:id)).reorder(nil)
-    end
-
-    def inventory
-      @inventory ||= Index.new(policy_scope(::ModelFile).joins(:model).where(model_id: visible_models.select(:id)))
-    end
-
     def load_group
       @digest = checksum(params[:digest])
       return false unless @digest
@@ -1102,14 +1065,6 @@ module DuplicateAdjudicator
       true
     end
 
-    def duplicate_warnings
-      policy_scope(::Problem.including_ignored).where(category: :duplicate, problematic_type: "ModelFile")
-    end
-
-    def group_warnings(snapshot = @snapshot)
-      duplicate_warnings.where(problematic_id: snapshot.copies.map(&:id))
-    end
-
     def acknowledged_warnings
       duplicate_warnings.where(ignored: true).reorder(nil).select(:problematic_id)
     end
@@ -1130,16 +1085,22 @@ module DuplicateAdjudicator
       loop do
         rows = inventory.rows(**queue_filters, after: cursor, sort: @sort, limit: limit,
           acknowledged: acknowledged_warnings, always: later)
-        rows.each_slice((limit > SCAN_ROWS) ? SCAN_SLICE * 10 : SCAN_SLICE) do |slice|
-          load_queue_states(slice)
-          slice.each do |row|
-            next unless needs_review?(row.digest, check_links: check_links)
-            return [found, found.last.cursor(@sort)] if found.size == size
+        rows.each_slice((limit > SCAN_ROWS) ? SCAN_SLICE * 10 : SCAN_SLICE) do |loaded|
+          load_queue_states(loaded)
+          # Looking up files takes most of the time, so the time limit is checked between smaller slices.
+          loaded.each_slice(SCAN_SLICE) do |slice|
+            pending = slice.select { |row| needs_review?(row.digest) }
+            unwarned = pending.select { |row| check_links && skip_when_linked?(row.digest) }
+            linked = linked_groups(@queue_snapshots.slice(*unwarned.map(&:digest)))
+            pending.each do |row|
+              next if linked.include?(row.digest)
+              return [found, found.last.cursor(@sort)] if found.size == size
 
-            found << row
+              found << row
+            end
+            cursor = slice.last.cursor(@sort)
+            return [found, cursor] if monotonic_time >= deadline && (rows.size == limit || slice.last != rows.last)
           end
-          cursor = slice.last.cursor(@sort)
-          return [found, cursor] if monotonic_time >= deadline && (rows.size == limit || slice.last != rows.last)
         end
         return [found, nil] if rows.size < limit
 
@@ -1147,10 +1108,12 @@ module DuplicateAdjudicator
         # when many finished groups come first.
         limit = MAX_SCAN_ROWS
       end
+    ensure
+      remember_linked
     end
 
     # Matches updateQueueRow in review.js, which applies the same rules after each action.
-    def needs_review?(digest, check_links:)
+    def needs_review?(digest)
       snapshot = @queue_snapshots[digest]
       return false unless snapshot
 
@@ -1164,7 +1127,40 @@ module DuplicateAdjudicator
       return false if %w[keep reviewed].include?(kind)
 
       acknowledged = progress[:acknowledged] + (saved ? (progress[:unwarned] & saved["copies"]).size : 0)
-      acknowledged < progress[:total] && !(check_links && queue_group_linked?(snapshot))
+      acknowledged < progress[:total] && !known_linked?(digest, snapshot)
+    end
+
+    # Groups with an active warning, or saved for later, stay in the queue even when their copies are linked.
+    def skip_when_linked?(digest)
+      progress = @queue_copy_progress.fetch(digest)
+      saved = @queue_saved_reviews[digest]
+      later = saved && saved["fingerprint"] == @queue_snapshots[digest].fingerprint && saved.dig("decision", "type") == "later"
+      !later && progress[:open].zero? && progress[:in_progress].zero?
+    end
+
+    def known_linked?(digest, snapshot)
+      review_store.linked?(digest, snapshot.fingerprint)
+    rescue ReviewStore::Error
+      false
+    end
+
+    # The digests of the groups whose copies all share storage now.
+    def linked_groups(snapshots)
+      libraries_by_id
+      folders_checked
+      @linked_since ||= Time.now.to_i
+      linked = SideBySide.map(snapshots.to_a) { |digest, snapshot| digest if queue_group_linked?(snapshot) }.compact.to_set
+      (@found_linked ||= {}).merge!(snapshots.slice(*linked).transform_values(&:fingerprint))
+      linked
+    end
+
+    def remember_linked
+      return if @found_linked.blank? || ::SiteSettings.demo_mode_enabled?
+
+      review_store.add_linked(@found_linked, since: @linked_since)
+      @found_linked = nil
+    rescue ReviewStore::Error
+      nil
     end
 
     def load_queue_states(groups)
@@ -1180,30 +1176,6 @@ module DuplicateAdjudicator
       "Warnings acknowledged" if progress && progress[:acknowledged].positive? && progress[:acknowledged] == progress[:total]
     end
 
-    def warning_states(scope)
-      scope.pluck(:problematic_id, :ignored, :in_progress).to_h do |id, ignored, in_progress|
-        state = if ignored
-          "acknowledged"
-        elsif in_progress
-          "in_progress"
-        else
-          "open"
-        end
-        [id, state]
-      end
-    end
-
-    def copy_progress(snapshot, states)
-      counts = snapshot.copies.map { |copy| states[copy.id] }.tally
-      {
-        total: snapshot.copies.size,
-        acknowledged: counts.fetch("acknowledged", 0),
-        open: counts.fetch("open", 0),
-        in_progress: counts.fetch("in_progress", 0),
-        unwarned: snapshot.copies.reject { |copy| states.key?(copy.id) }.map(&:public_id)
-      }
-    end
-
     def queue_group_linked?(snapshot)
       snapshot.path_counts.size > 1 && StoragePreview.all_linked?(snapshot.copies, libraries_by_id, distinct_paths: true, folders: folders_checked)
     end
@@ -1213,31 +1185,8 @@ module DuplicateAdjudicator
       @folders_checked ||= StoragePreview::Folders.new
     end
 
-    def libraries_by_id
-      @libraries_by_id ||= @libraries.index_by(&:id)
-    end
-
-    def load_warning_counts
-      @warning_states = warning_states(group_warnings)
-      @group_copy_progress = copy_progress(@snapshot, @warning_states)
-      @ignored_warnings = @group_copy_progress[:acknowledged]
-    end
-
     def inline?
       params[:inline] == "1"
-    end
-
-    def load_saved_review
-      @saved_review = saved_review(@digest, @snapshot)
-      @preferred_copy = nil
-      if @saved_review && @saved_review["fingerprint"] == @snapshot.fingerprint
-        preferred = @saved_review.dig("decision", "copy")
-        @preferred_copy = @snapshot.copies.find { |copy| copy.public_id == preferred } if preferred
-      end
-    end
-
-    def refresh_link_completion
-      @link_complete = StoragePreview.all_linked?(@snapshot.copies, libraries_by_id)
     end
 
     def render_comparison
@@ -1306,10 +1255,6 @@ module DuplicateAdjudicator
         left: @left.public_id, right: @right.public_id).merge(options))
     end
 
-    def copy_label(copy)
-      "#{libraries_by_id.fetch(copy.library_id).name} / #{copy.indexed_path}"
-    end
-
     def asset_url(name)
       mounted_url("/#{name}", v: ASSETS.fetch(name).fetch(:version))
     end
@@ -1340,14 +1285,14 @@ module DuplicateAdjudicator
       core_routes.model_model_file_path(file.model, file, **options)
     end
 
-    # Avoid loading full-size photos when Manyfold has no smaller version of an image.
     def thumbnail_url(file)
-      derivatives = file.attachment_attacher.derivatives
-      if file.has_render?
-        native_file_url(file, derivative: "render", format: derivatives[:render].extension.presence || "png")
-      elsif file.is_image? && (derivatives.key?(:preview) || file.size.to_i < 1.megabyte)
-        native_file_url(file, derivative: "preview", format: file.extension)
-      end
+      picture = small_picture(file)
+      mounted_url("/thumbnail/#{file.public_id}", v: picture.version) if picture
+    end
+
+    # Manyfold's updates keep its tmp folder. Anything deleted from here is made again when needed.
+    def small_picture(file)
+      Thumbnail.for(file, root: Rails.root.join("tmp/manydupes-thumbnails"))
     end
 
     def roles_for(copy, file)

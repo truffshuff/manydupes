@@ -50,6 +50,31 @@ class ReviewStoreTest < Minitest::Test
     end
   end
 
+  def test_remembers_linked_groups_until_any_account_separates_them
+    with_store do |store, directory|
+      fingerprint = "a" * 64
+      reopened = -> { DuplicateAdjudicator::ReviewStore.new(directory, 1) }
+      store.add_linked({DIGEST => fingerprint}, since: Time.now.to_i)
+      assert reopened.call.linked?(DIGEST, fingerprint)
+      assert reopened.call.known_linked?(DIGEST)
+      refute reopened.call.linked?(DIGEST, "b" * 64)
+
+      DuplicateAdjudicator::ReviewStore.forget_linked(DIGEST, root: directory)
+      refute reopened.call.known_linked?(DIGEST)
+      # A scan that began before the copies were separated must not bring the entry back.
+      reopened.call.add_linked({DIGEST => fingerprint}, since: Time.now.to_i - 5)
+      refute reopened.call.known_linked?(DIGEST)
+      reopened.call.add_linked({DIGEST => fingerprint}, since: Time.now.to_i + 1)
+      assert reopened.call.known_linked?(DIGEST)
+
+      old = Time.now.to_i - 8 * 86_400
+      File.write(File.join(directory, "1", ".linked.json"), JSON.generate(DIGEST[0, 32] => [fingerprint[0, 16], old]))
+      refute reopened.call.known_linked?(DIGEST)
+      File.write(File.join(directory, "1", ".linked.json"), "{")
+      refute reopened.call.known_linked?(DIGEST)
+    end
+  end
+
   private
 
   DIGEST = "f" * 128

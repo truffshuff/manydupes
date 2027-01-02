@@ -107,6 +107,53 @@ class BrowserTest < Minitest::Test
     assert_equal %w[plan plan queue-links queue-links], evaluate_script("window.requests").compact
   end
 
+  def test_loads_a_few_thumbnails_at_a_time_and_only_near_the_screen
+    60.times { |i| duplicate("a/#{i}.png", "b/#{i}.png", content: PIXEL + "x" * i) }
+    active = most = served = 0
+    lock = Mutex.new
+    spy = Module.new do
+      define_method(:thumbnail) do
+        lock.synchronize { most = [most, active += 1].max and served += 1 }
+        sleep 0.03
+        super()
+      ensure
+        lock.synchronize { active -= 1 }
+      end
+    end
+    Reviews.prepend(spy)
+    visit "#{ROOT}?per_page=100"
+    assert_selector ".da-group:first-child .da-thumbnail[src]"
+    sleep 1.5
+    assert_operator most, :<=, 4
+    assert_operator served, :<, 50
+    page.scroll_to(find(".da-group:last-child"), align: :center)
+    assert_selector ".da-group:last-child .da-thumbnail[src]"
+  end
+
+  def test_shows_renders_of_models_and_a_label_when_a_picture_fails
+    duplicate("a/1.stl", "b/1.stl", content: "x" * 50)
+    ModelFile.render = PIXEL
+    duplicate("a/2.png", "b/2.png", content: "not a picture")
+    visit ROOT
+    assert_selector ".da-group", text: "2.png"
+    assert_selector ".da-file-type", text: "PNG", count: 1
+    assert_no_selector ".da-file-type", text: "STL"
+    width = -> { evaluate_script("document.querySelector('img.da-thumbnail').naturalWidth") }
+    50.times { width.call.zero? ? sleep(0.1) : break }
+    assert_equal 1, width.call
+  end
+
+  def test_says_when_the_totals_could_not_be_loaded
+    duplicate("a/1.stl", "b/1.stl")
+    failing = true
+    Reviews.before_action(-> { head :gateway_timeout if failing }, only: :summary)
+    visit ROOT
+    assert_text "Could not count the groups."
+    assert_selector ".da-group", count: 1
+  ensure
+    failing = false
+  end
+
   def test_reviewing_before_any_group_has_loaded_waits_for_them
     groups = (1..60).map { |i| duplicate("a/#{i}.stl", "bb/#{i}.stl", content: "x" * i, warnings: false) }
     store = DuplicateAdjudicator::ReviewStore.new(ENV.fetch("DUPLICATE_ADJUDICATOR_REVIEW_ROOT"), 1)
@@ -122,7 +169,7 @@ class BrowserTest < Minitest::Test
     visit ROOT
     assert_no_selector ".da-group"
     click_button "Review page link plan"
-    assert_text "Waiting for the first groups to load"
+    assert_text "Looking for groups that still need review"
     gate.close
     assert_text "Checked 1 group. 1 group can link copies."
   ensure
@@ -208,6 +255,43 @@ class BrowserTest < Minitest::Test
     assert_link "Review and purge saved originals"
     [first, second].each { |files| assert_equal 1, files.map { |file| inode(file) }.uniq.size }
     assert_text "No more groups need review."
+  end
+
+  def test_linking_goes_on_after_leaving_the_page
+    files = duplicate("a/1.stl", "bb/1.stl")
+    gate = Queue.new
+    hold_linking(gate)
+    visit ROOT
+    click_button "Review page link plan"
+    click_button "Link checked copies and keep backups"
+    assert_text "You can lock your computer"
+    visit "/problems"
+    gate.close
+    50.times { (files.map { |file| inode(file) }.uniq.size == 1) ? break : sleep(0.1) }
+    assert_equal 1, files.map { |file| inode(file) }.uniq.size
+    visit ROOT
+    assert_text "Finished linking 1 selected group. 1 linked."
+    visit ROOT
+    assert_no_text "Finished linking"
+  ensure
+    gate&.close
+  end
+
+  def test_says_that_linking_continues_when_signed_out
+    files = duplicate("a/1.stl", "bb/1.stl")
+    gate = Queue.new
+    hold_linking(gate)
+    visit ROOT
+    click_button "Review page link plan"
+    click_button "Link checked copies and keep backups"
+    assert_button "Stop linking"
+    ApplicationController.user = nil
+    assert_text "You have been signed out. Linking continues on the server."
+    gate.close
+    50.times { (files.map { |file| inode(file) }.uniq.size == 1) ? break : sleep(0.1) }
+    assert_equal 1, files.map { |file| inode(file) }.uniq.size
+  ensure
+    gate&.close
   end
 
   def test_purges_selected_and_then_all_backups
@@ -348,6 +432,11 @@ class BrowserTest < Minitest::Test
       window.fetch = (url, options) => String(url).includes(path) && ++calls > 1
         ? Promise.resolve(new Response("<html>", { status: 504 })) : original(url, options);
     JS
+  end
+
+  # Background linking waits until the gate is closed.
+  def hold_linking(gate)
+    DuplicateAdjudicator::PageLinker.prepend(Module.new { define_method(:link) { |groups| gate.pop || super(groups) } })
   end
 
   def link_through_browser

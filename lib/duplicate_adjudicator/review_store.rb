@@ -8,11 +8,42 @@ module DuplicateAdjudicator
   class ReviewStore
     class Error < StandardError; end
 
+    def self.default(account)
+      new(default_root, account)
+    end
+
+    def self.default_root
+      ENV.fetch("DUPLICATE_ADJUDICATOR_REVIEW_ROOT") do
+        File.join(ENV.fetch("PLUGINS_PATH", Rails.root.join("plugins").to_s), ".duplicate-adjudicator-reviews")
+      end
+    end
+
+    # Call this after giving a copy its own storage again. Every account may have saved the group as linked.
+    def self.forget_linked(digest, root: default_root)
+      accounts = Pathname.new(root).children.select { |path| path.directory? && /\A[0-9]+\z/.match?(path.basename.to_s) }
+      accounts.each do |path|
+        new(root, path.basename).forget_linked(digest)
+      rescue Error
+        next
+      end
+    rescue SystemCallError
+      nil
+    end
+
     def initialize(root, account)
       raise Error unless /\A[0-9]+\z/.match?(account.to_s)
 
       @root = Pathname.new(root).expand_path
       @account = @root.join(account.to_s)
+    end
+
+    # Where this account's reviews are kept.
+    def folder
+      make_directory(@root)
+      make_directory(@account)
+      @account
+    rescue SystemCallError
+      raise Error
     end
 
     def read(digest)
@@ -37,6 +68,37 @@ module DuplicateAdjudicator
       return [] unless @account.directory?
 
       read_later || with_lock { read_later || rebuild_later }
+    end
+
+    # Groups found to share storage, so the queue does not look up their files again each time. Each entry
+    # holds for LINKED_DAYS in case files are separated outside ManyDupes.
+    LINKED_DAYS = 7
+
+    def linked?(digest, fingerprint)
+      linked[digest[0, 32]]&.first == fingerprint[0, 16]
+    end
+
+    def known_linked?(digest)
+      linked[digest[0, 32]]&.first.is_a?(String)
+    end
+
+    # Pass a hash of digests to fingerprints, and when looking up their files began. A group separated since
+    # then is left out.
+    def add_linked(groups, since:)
+      groups = groups.reject { |digest, fingerprint| linked?(digest, fingerprint) }
+      return if groups.empty?
+
+      now = Time.now.to_i
+      change_linked do |known|
+        groups.each do |digest, fingerprint|
+          saved, time = known[digest[0, 32]]
+          known[digest[0, 32]] = [fingerprint[0, 16], now] unless time && saved.nil? && time >= since
+        end
+      end
+    end
+
+    def forget_linked(digest)
+      change_linked { |known| known[digest[0, 32]] = [nil, Time.now.to_i] }
     end
 
     def reviewed_digests
@@ -85,6 +147,30 @@ module DuplicateAdjudicator
       end
     rescue SystemCallError
       raise Error
+    end
+
+    def linked
+      @linked ||= read_linked
+    end
+
+    def read_linked
+      known = JSON.parse(File.read(linked_path))
+      oldest = Time.now.to_i - LINKED_DAYS * 86_400
+      known.is_a?(Hash) ? known.select { |_, entry| entry.is_a?(Array) && entry[1].is_a?(Integer) && entry[1] > oldest } : {}
+    rescue SystemCallError, JSON::ParserError
+      {}
+    end
+
+    def change_linked
+      with_lock do
+        @linked = read_linked
+        yield @linked
+        write(linked_path, @linked)
+      end
+    end
+
+    def linked_path
+      @account.join(".linked.json")
     end
 
     def later_path

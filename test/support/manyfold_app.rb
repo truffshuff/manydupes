@@ -17,6 +17,7 @@ require "rails"
 require "active_record/railtie"
 require "action_controller/railtie"
 require "action_view/railtie"
+require "active_job/railtie"
 require "pundit"
 
 $LOAD_PATH.unshift File.expand_path("../../lib", __dir__)
@@ -40,6 +41,7 @@ class ManyfoldApp < Rails::Application
   config.eager_load = false
   config.logger = Logger.new(ENV["TEST_LOG"] || File::NULL)
   config.hosts.clear
+  config.active_job.queue_adapter = ENV.fetch("TEST_QUEUE", "async").to_sym
   config.paths["app/views"] = File.expand_path("views", __dir__)
   config.secret_key_base = "test" * 16
   config.action_dispatch.show_exceptions = :none
@@ -71,6 +73,9 @@ end
 class User
   attr_reader :id
 
+  # Background jobs look the account up again.
+  def self.find(id) = [ApplicationController.user, new(id)].compact.find { |user| user.id == id }
+
   def initialize(id, admin: true)
     @id = id
     @admin = admin
@@ -101,6 +106,16 @@ class ModelFile < ApplicationRecord
     def open(**) = File.open(path, "rb") { |file| yield file }
   end
   Attacher = Struct.new(:derivatives)
+  # Manyfold stores the PNG render of model.stl as render.stl.
+  Derivative = Struct.new(:extension, :content) do
+    def size = content.bytesize
+
+    def open(**) = yield(StringIO.new(content))
+  end
+
+  class << self
+    attr_accessor :render
+  end
 
   belongs_to :model
   scope :without_special, -> { where.not(filename: ["datapackage.json"]) }
@@ -109,8 +124,8 @@ class ModelFile < ApplicationRecord
   def is_image? = MediaType.category_extensions(:image).include?(extension)
   def is_3d_model? = MediaType.category_extensions(:model).include?(extension)
   def is_slicer_file? = MediaType.category_extensions(:slicer).include?(extension)
-  def has_render? = false
-  def attachment_attacher = Attacher.new({})
+  def has_render? = !ModelFile.render.nil? && is_3d_model?
+  def attachment_attacher = Attacher.new(has_render? ? {render: Derivative.new(extension, ModelFile.render)} : {})
   def path_within_library = File.join(model.path, filename)
   def full_path = File.join(model.library.path, path_within_library)
   def exists_on_storage? = File.exist?(full_path)
@@ -157,6 +172,9 @@ class ApplicationController < ActionController::Base
   end
 end
 
+class ApplicationJob < ActiveJob::Base
+end
+
 class StubsController < ActionController::Base
   def show = render(plain: "Manyfold page")
 
@@ -195,6 +213,8 @@ ActiveRecord::Schema.define do
   end
 end
 
+PIXEL = "GIF89a\x01\x00\x01\x00\x80\x00\x00\x99\x99\xAA\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;".b.freeze
+
 # Builds real files on disk with matching index records.
 module LibraryFixtures
   def setup
@@ -205,6 +225,7 @@ module LibraryFixtures
     @library = Library.create!(name: "Prints", path: SANDBOX.join("library").to_s, storage_service: "filesystem")
     ApplicationController.user = User.new(1)
     SiteSettings.demo = false
+    ModelFile.render = nil
   end
 
   # Adds one file per path. Each file is in its own model and has an open warning unless warnings is false.
@@ -212,7 +233,7 @@ module LibraryFixtures
     paths.map do |path|
       disk = SANDBOX.join("library", path)
       disk.dirname.mkpath
-      disk.write(content)
+      disk.binwrite(content)
       folder = File.dirname(path)
       model = Model.find_or_create_by!(library: @library, path: folder) { |record| record.name = File.basename(folder) }
       file = ModelFile.create!(model: model, filename: File.basename(path), size: content.bytesize, digest: Digest::SHA512.hexdigest(content))

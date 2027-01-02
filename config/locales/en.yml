@@ -10,6 +10,7 @@ en:
       other: Kept all copies and acknowledged %{count} Manyfold warnings.
     summary:
       loading: Counting groups…
+      failed: Could not count the groups. Reload the page to try again.
       groups:
         one: About 1 group to review
         other: About %{number} groups to review
@@ -19,6 +20,11 @@ en:
         other: "%{number} pages"
       purge: "%{size} waiting to be purged"
       review_purge: Review and purge %{size}
+    link_run:
+      title: Linking copies
+      note: This runs on the server. You can lock your computer, close this page, or sign out, and come back here to see the results.
+      stop: Stop linking
+      resume: Continue linking
     filters:
       type: File type
       all_types: All file types

@@ -125,6 +125,10 @@ module DuplicateAdjudicator
       @candidates.where(id: copies.map(&:id), digest: digest).preload(model: [:library, :collections]).index_by(&:id)
     end
 
+    def file(public_id)
+      @files.preload(model: :library).find_by(public_id: public_id)
+    end
+
     def model_file_counts(model_ids)
       @files.without_special.where(model_id: model_ids).group("model_files.model_id").count
     end
