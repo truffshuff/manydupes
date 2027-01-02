@@ -1,5 +1,9 @@
 # ManyDupes release history
 
+## 0.17.2
+
+- Count linked groups saved with **Review later** in the header total again. Version 0.17.1 left them out, although they stayed in the queue.
+
 ## 0.17.1
 
 - Show the next groups much sooner after a page is finished. ManyDupes used to look up the files of every group that was already linked, one at a time, each time it looked for groups to review. It now checks eight groups at a time and remembers the linked ones for seven days. Restoring a copy, or giving it its own storage, clears that. If files are separated outside ManyDupes, the group can take up to seven days to return to **Needs review**. **All groups** always shows it.

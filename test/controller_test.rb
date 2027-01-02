@@ -185,6 +185,22 @@ class ControllerTest < ActionDispatch::IntegrationTest
     assert_equal [files.first.digest], queued
   end
 
+  def test_a_linked_group_saved_for_later_stays_in_the_queue_and_the_total
+    files = duplicate("a/1.stl", "b/1.stl", warnings: false)
+    File.unlink(files.last.full_path)
+    File.link(files.first.full_path, files.last.full_path)
+    get ROOT, params: {refill: "1"}
+    assert_empty queued
+    get ROOT, params: {review: "all"}
+    assert_equal [files.first.digest], queued
+
+    decide(files, "later")
+    get ROOT, params: {refill: "1"}
+    assert_equal [files.first.digest], queued
+    get "#{ROOT}/summary"
+    assert_match(/\b1 group\b/, response.parsed_body["groups"])
+  end
+
   def test_a_slow_scan_stops_between_small_sets_of_linked_groups
     30.times do |i|
       keeper, copy = duplicate("a/#{i}.stl", "b/#{i}.stl", content: "x" * (i + 1), warnings: false)

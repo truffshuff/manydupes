@@ -79,11 +79,13 @@ module DuplicateAdjudicator
       return render json: {purge: purge_summary} if params[:part] == "purge"
 
       rows = inventory.rows(**queue_filters, sort: "checksum", acknowledged: acknowledged_warnings, always: later_digests)
+      later = later_digests.to_set
       finished = finished_reviews(rows)
       waiting = duplicate_warnings.where(ignored: false).joins("JOIN model_files ON model_files.id = problems.problematic_id")
         .distinct.pluck("model_files.digest").to_set
       rows = rows.reject do |row|
-        finished.include?(row.digest) || (!waiting.include?(row.digest) && review_store.known_linked?(row.digest))
+        finished.include?(row.digest) ||
+          (!waiting.include?(row.digest) && !later.include?(row.digest) && review_store.known_linked?(row.digest))
       end
       pages = rows.size.ceildiv(@page_size)
       render json: {
